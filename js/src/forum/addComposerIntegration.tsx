@@ -30,13 +30,25 @@ export default function () {
 
     const getData = (fieldKey: string): string => (fieldKey === 'content' ? this.fields.content() : currentData[fieldKey]) || '';
 
+    // Undeclared keys round-trip through `extra`, so a saved `poll` reads back as
+    // attributes.extra.poll. Comparing only the top level looped autosave forever.
+    const draftAttributes: Record<string, any> = draft?.data?.attributes || {};
+    const draftExtra: Record<string, any> = draftAttributes.extra || {};
+    // `|| ''`: absent and empty must compare equal, or every such pair reads changed.
+    const getDraftData = (fieldKey: string): string => (fieldKey in draftExtra ? draftExtra[fieldKey] : draftAttributes[fieldKey]) || '';
+
     for (const field of fields) {
       const fieldValue = getData(field);
-      const draftFieldValue = draft?.data?.attributes?.[field];
+      const draftFieldValue = getDraftData(field);
 
       if ((!draft && fieldValue) || (draft && !deepEqual(fieldValue, draftFieldValue))) {
         return true;
       }
+    }
+
+    // A key the composer stopped sending (a removed poll) only shows up on the draft side.
+    if (Object.keys(draftExtra).some((key) => !(key in currentData) && getDraftData(key))) {
+      return true;
     }
 
     // Check if relationships exist and need comparison
@@ -119,7 +131,9 @@ export default function () {
 
     // Helper to serialize relationships for API and filter read-only fields
     const serializeRelationships = (draftData: any): any => {
-      const serialized = { ...draftData };
+      // Undeclared keys are merged over this server-side, so `extra` ends up holding exactly
+      // what the composer sends now, and a key the composer dropped (a removed poll) is cleared.
+      const serialized = { extra: {}, ...draftData };
 
       // Remove read-only fields that shouldn't be sent to API
       delete serialized.scheduledValidationError;
@@ -167,11 +181,15 @@ export default function () {
 
       draft
         .save(updatePayload)
+        .then(() => afterSave())
         .catch((saveError: any) => {
           console.error('Draft save failed:', saveError);
           console.error('Response:', saveError.response);
-        })
-        .then(() => afterSave());
+          // .catch() used to come first, so a failed save still flashed success.
+          // afterSave() also clears `saving`, hence the reset here.
+          this.saving = false;
+          m.redraw();
+        });
     } else {
       const rawData = this.data?.();
       if (!rawData) return;

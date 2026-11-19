@@ -1,0 +1,98 @@
+import app from 'flarum/forum/app';
+import { jest } from '@jest/globals';
+import addComposerIntegration from '../../../src/forum/addComposerIntegration';
+import { bootForum, flushPromises, openReplyComposer } from '../../helpers';
+
+beforeAll(() => {
+  bootForum();
+  addComposerIntegration();
+  app.forum.pushAttributes({ canSaveDrafts: true });
+});
+
+afterEach(() => {
+  app.composer.hide();
+  jest.restoreAllMocks();
+});
+
+const poll = { question: 'Best colour?', options: ['Red', 'Blue'] };
+
+// A saved draft whose poll came back folded into `extra`, as the API returns it.
+async function openDraftWithPoll() {
+  await openReplyComposer();
+
+  const draft = app.store.pushPayload<any>({
+    data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: { poll } } },
+  });
+
+  app.composer.draft = draft;
+  app.composer.fields.content('Body');
+
+  // What a composer extended by fof/polls sends, with the poll attached or removed.
+  let withPoll = true;
+  (app.composer as any).data = () => (withPoll ? { content: app.composer.fields.content(), poll } : { content: app.composer.fields.content() });
+
+  return {
+    draft,
+    removePoll: () => {
+      withPoll = false;
+    },
+  };
+}
+
+// The API folds undeclared attributes over an explicit `extra`, the way DraftResource does.
+function fakeDraftsApi() {
+  return jest.spyOn(app, 'request').mockImplementation(((options: any) => {
+    const { extra, content, relationships, ...undeclared } = options.body.data.attributes;
+
+    return Promise.resolve({
+      data: { type: 'drafts', id: '1', attributes: { content, relationships: {}, extra: { ...extra, ...undeclared } } },
+    });
+  }) as any);
+}
+
+describe('undeclared composer attributes kept in extra', () => {
+  it('sees an unchanged poll as unchanged, so autosave does not loop', async () => {
+    await openDraftWithPoll();
+
+    expect(app.composer.changed!()).toBe(false);
+  });
+
+  it('sees removing the poll as a change', async () => {
+    const { removePoll } = await openDraftWithPoll();
+
+    removePoll();
+
+    expect(app.composer.changed!()).toBe(true);
+  });
+
+  it('clears the poll from extra when it is removed and the draft saved', async () => {
+    const { draft, removePoll } = await openDraftWithPoll();
+    const request = fakeDraftsApi();
+
+    removePoll();
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    const sent = (request.mock.calls[0][0] as any).body.data.attributes;
+    expect(sent.extra).toEqual({});
+    expect(sent).not.toHaveProperty('poll');
+
+    expect(draft.extra()).toEqual({});
+    expect(app.composer.changed!()).toBe(false);
+  });
+
+  it('keeps the poll in extra when the draft is saved with it', async () => {
+    const { draft } = await openDraftWithPoll();
+    const request = fakeDraftsApi();
+
+    app.composer.fields.content('Body edited');
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    const sent = (request.mock.calls[0][0] as any).body.data.attributes;
+    expect(sent).toMatchObject({ extra: {}, poll });
+
+    expect(draft.extra()).toEqual({ poll });
+    expect(app.composer.changed!()).toBe(false);
+  });
+});
