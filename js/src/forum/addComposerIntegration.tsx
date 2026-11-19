@@ -46,6 +46,11 @@ export default function () {
       }
     }
 
+    // A key the composer stopped sending (a removed poll) only shows up on the draft side.
+    if (Object.keys(draftExtra).some((key) => !(key in currentData) && getDraftData(key))) {
+      return true;
+    }
+
     // Check if relationships exist and need comparison
     if (!currentData.relationships && (!draft || !draft.relationships())) {
       return false;
@@ -126,7 +131,9 @@ export default function () {
 
     // Helper to serialize relationships for API and filter read-only fields
     const serializeRelationships = (draftData: any): any => {
-      const serialized = { ...draftData };
+      // Undeclared keys are merged over this server-side, so `extra` ends up holding exactly
+      // what the composer sends now, and a key the composer dropped (a removed poll) is cleared.
+      const serialized = { extra: {}, ...draftData };
 
       // Remove read-only fields that shouldn't be sent to API
       delete serialized.scheduledValidationError;
