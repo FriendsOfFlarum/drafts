@@ -163,6 +163,40 @@ class DraftExtraAttributesTest extends TestCase
     }
 
     /**
+     * What the composer sends once a poll is removed: no undeclared keys, just `extra: {}`.
+     */
+    #[Test]
+    public function an_explicit_empty_extra_clears_the_stored_one(): void
+    {
+        $id = $this->createDraft([
+            'content' => 'Body',
+            'poll'    => ['question' => 'Best colour?'],
+        ])['data']['id'];
+
+        $body = $this->patchDraft($id, ['content' => 'Body', 'extra' => []]);
+
+        $this->assertSame([], $body['data']['attributes']['extra']);
+        $this->assertSame([], $this->storedExtra($id));
+    }
+
+    /**
+     * The composer sends `extra: {}` with every save, so stored keys it no longer sends are dropped.
+     */
+    #[Test]
+    public function undeclared_attributes_over_an_empty_extra_replace_the_stored_one(): void
+    {
+        $id = $this->createDraft([
+            'content' => 'Body',
+            'poll'    => ['question' => 'Best colour?'],
+        ])['data']['id'];
+
+        $body = $this->patchDraft($id, ['content' => 'Body', 'extra' => [], 'survey' => 'only this']);
+
+        $this->assertSame(['survey' => 'only this'], $body['data']['attributes']['extra']);
+        $this->assertSame(['survey' => 'only this'], $this->storedExtra($id));
+    }
+
+    /**
      * A field another extension contributes is declared too, and must not be swept in.
      */
     #[Test]
