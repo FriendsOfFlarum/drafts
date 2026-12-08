@@ -16,6 +16,7 @@ use Flarum\Api\JsonApi;
 use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
+use Flarum\Discussion\Discussion;
 use Flarum\Foundation\ValidationException;
 use Flarum\Settings\SettingsRepositoryInterface;
 use FoF\Drafts\Draft;
@@ -57,6 +58,17 @@ class PublishDrafts extends AbstractCommand
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
                     $discussionId = $relationships['discussion']['data']['id'];
+
+                    // process() runs the endpoint without its permission checks, so they're repeated here.
+                    $discussion = Discussion::whereVisibleTo($draft->user)->find($discussionId);
+
+                    if (!$discussion || $draft->user->cannot('reply', $discussion)) {
+                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.cannot_reply_error');
+                        $draft->save();
+                        $this->error("Draft {$draft->id} skipped: its author can no longer reply to discussion {$discussionId}.");
+                        continue;
+                    }
+
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
                     // Create a post reply using JsonApi
@@ -87,6 +99,13 @@ class PublishDrafts extends AbstractCommand
                         $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.no_title_error');
                         $draft->save();
                         $this->error("Draft {$draft->id} skipped: discussion title is missing.");
+                        continue;
+                    }
+
+                    if ($draft->user->cannot('startDiscussion')) {
+                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.cannot_start_discussion_error');
+                        $draft->save();
+                        $this->error("Draft {$draft->id} skipped: its author can no longer start discussions.");
                         continue;
                     }
 

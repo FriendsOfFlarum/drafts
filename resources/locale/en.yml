@@ -13,6 +13,8 @@ fof-drafts:
   console:
     scheduled_drafts_disabled: Scheduled drafts are currently disabled in settings.
     no_title_error: "Draft skipped: discussion title is missing."
+    cannot_reply_error: "Draft skipped: you can no longer reply to this discussion."
+    cannot_start_discussion_error: "Draft skipped: you don't have permission to start discussions."
   ref:
     schedule_draft: Schedule draft
   forum:
