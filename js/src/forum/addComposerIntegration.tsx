@@ -262,6 +262,9 @@ export default function () {
           // Check every second, so a save comes the full interval after the first unsaved
           // change rather than on a clock that started when the composer opened.
           this.autosaveInterval = setInterval(() => {
+            // Unlike the browser's confirm(), the exit dialog doesn't pause timers: don't save what the user may be discarding.
+            if (this.pendingDraftExit || this['pendingExitConfirmation']) return;
+
             if (!this.changed?.()) {
               changedSince = null;
               return;
@@ -317,6 +320,7 @@ export default function () {
         (await app.confirm({
           message: app.translator.trans('fof-drafts.forum.composer.discard_empty_draft_alert'),
           confirmText: app.translator.trans('core.forum.composer.discard_button'),
+          cancelText: app.translator.trans('fof-drafts.forum.composer.keep_empty_draft_button'),
           danger: true,
         }))
       ) {
