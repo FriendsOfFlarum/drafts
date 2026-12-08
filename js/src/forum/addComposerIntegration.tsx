@@ -7,6 +7,7 @@ import haptic from 'flarum/common/utils/haptic';
 import deepEqual from './utils/deepEqual';
 import { adjustDraftCount } from './utils/draftCount';
 import fillRelationship from './utils/fillRelationship';
+import type Draft from './models/Draft';
 
 export default function () {
   // Add changed() method to ComposerState
@@ -243,7 +244,7 @@ export default function () {
 
     Promise.resolve(loaded).then(
       (componentClass) => {
-        // load() resolves empty when preventExit() kept the current body (and its timer).
+        // load() resolves empty when confirmExit() kept the current body (and its timer).
         if (!componentClass) return;
 
         if (
@@ -286,36 +287,47 @@ export default function () {
     if (this.autosaveInterval) clearInterval(this.autosaveInterval);
   });
 
-  // Override preventExit to handle drafts
-  override(ComposerState.prototype, 'preventExit', function (this: ComposerState, original: () => boolean | void) {
-    if (this.body && this.body.componentClass && this.draft) {
-      this.body.attrs.confirmExit = app.translator.trans('fof-drafts.forum.composer.exit_alert') as string;
-    }
+  const isEmptyDraft = (draft: Draft): boolean => draft.exists && !draft.title() && !draft.content();
 
-    let prevented: boolean = false;
-    if (this.changed?.()) {
-      const result = original();
-      prevented = result === true;
-    }
+  // With a draft loaded, only changes autosave hasn't saved yet are at risk, and an empty draft is
+  // offered for deletion even when nothing changed. needsExitConfirmation() is protected, hence `as any`.
+  override(ComposerState.prototype, 'needsExitConfirmation' as any, function (this: ComposerState, original: () => boolean) {
+    if (!this.draft) return original();
 
-    if (prevented) return prevented;
+    return this.isVisible() && ((!!this.changed?.() && original()) || isEmptyDraft(this.draft));
+  });
 
-    if (!this.body || !this.body.componentClass) return;
-
+  override(ComposerState.prototype, 'confirmExit', function (this: ComposerState, original: () => Promise<boolean>) {
     const draft = this.draft;
-    if (
-      draft &&
-      !draft.title() &&
-      !draft.content() &&
-      confirm(app.translator.trans('fof-drafts.forum.composer.discard_empty_draft_alert') as string)
-    ) {
-      draft.delete().then(() => {
-        adjustDraftCount(-1);
-        m.redraw();
-      });
-    }
 
-    return prevented;
+    if (!draft || !this['needsExitConfirmation']()) return original();
+
+    // close() and load() can both be waiting on the answer; ask once.
+    return (this.pendingDraftExit ??= (async () => {
+      const onExit = this['onExit'];
+
+      if (this.changed?.() && onExit?.callback()) {
+        onExit.message = app.translator.trans('fof-drafts.forum.composer.exit_alert') as string;
+
+        if (!(await original())) return false;
+      }
+
+      if (
+        isEmptyDraft(draft) &&
+        (await app.confirm({
+          message: app.translator.trans('fof-drafts.forum.composer.discard_empty_draft_alert'),
+          confirmText: app.translator.trans('core.forum.composer.discard_button'),
+          danger: true,
+        }))
+      ) {
+        draft.delete().then(() => {
+          adjustDraftCount(-1);
+          m.redraw();
+        });
+      }
+
+      return true;
+    })().finally(() => (this.pendingDraftExit = null)));
   });
 
   // Initialize composer body with draft data

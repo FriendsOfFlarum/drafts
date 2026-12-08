@@ -57,9 +57,16 @@ export default class DraftsList extends Component<DraftsListAttrs> {
     this.observedOffset = this.attrs.state.nextOffset;
   }
 
-  deleteAll(e: MouseEvent) {
+  async deleteAll(e: MouseEvent) {
     $(e.currentTarget as HTMLElement).trigger('mouseleave');
-    if (!confirm(app.translator.trans('fof-drafts.forum.dropdown.delete_all_alert') as string)) return;
+
+    const confirmed = await app.confirm({
+      message: app.translator.trans('fof-drafts.forum.dropdown.delete_all_alert'),
+      confirmText: app.translator.trans('fof-drafts.forum.dropdown.delete_all_button'),
+      danger: true,
+    });
+
+    if (!confirmed) return;
 
     haptic('heavy');
     app

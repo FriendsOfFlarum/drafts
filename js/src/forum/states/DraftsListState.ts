@@ -9,8 +9,14 @@ export default class DraftsListState {
   nextOffset: number = 0;
   cache: any[] = [];
 
-  deleteDraft(draft: Draft) {
-    if (!window.confirm(app.translator.trans('fof-drafts.forum.dropdown.alert') as string)) return;
+  async deleteDraft(draft: Draft) {
+    const confirmed = await app.confirm({
+      message: app.translator.trans('fof-drafts.forum.dropdown.alert'),
+      confirmText: app.translator.trans('fof-drafts.forum.dropdown.delete_button'),
+      danger: true,
+    });
+
+    if (!confirmed) return;
 
     this.loading = true;
 

@@ -161,13 +161,19 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     return formatted;
   }
 
-  unschedule(e: Event) {
+  async unschedule(e: Event) {
     e.preventDefault();
 
-    this.loading = true;
+    const confirmed = await app.confirm({
+      message: app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_warning'),
+      confirmText: app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_button'),
+    });
 
-    // Save draft with no scheduled post time
-    if (confirm(app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_warning') as string)) {
+    if (confirmed) {
+      this.loading = true;
+      m.redraw();
+
+      // Save draft with no scheduled post time
       this.attrs.draft
         .save({ scheduledFor: null, clearValidationError: true })
         .then(() => {
