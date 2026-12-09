@@ -51,7 +51,7 @@ export default class DraftsListItem extends Component<IAttrs> {
     // Build the content with scheduled icon if needed
     const content = (
       <>
-        {draft.scheduledFor() && (
+        {draft.scheduledFor() && !draft.scheduledValidationError() && (
           <Tooltip
             showOnFocus={false}
             text={app.translator.trans('fof-drafts.forum.dropdown.scheduled_icon_tooltip', {
@@ -78,7 +78,12 @@ export default class DraftsListItem extends Component<IAttrs> {
       <>
         {tagsDisplay && <div className="DraftListItem-tags">{tagsDisplay}</div>}
         {excerptText}
-        {draft.scheduledValidationError() && <p className="scheduledValidationError">{draft.scheduledValidationError()}</p>}
+        {draft.scheduledValidationError() && (
+          <p className="scheduledValidationError">
+            {draft.scheduledValidationError()}
+            {this.canSchedule && [' ', app.translator.trans('fof-drafts.forum.schedule_draft_modal.reschedule_hint')]}
+          </p>
+        )}
       </>
     ) as any;
 

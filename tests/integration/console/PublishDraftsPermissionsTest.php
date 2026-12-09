@@ -36,8 +36,13 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
                 $this->normalUser(),
             ],
             'discussions' => [
-                ['id' => 1, 'title' => 'Open discussion', 'user_id' => 1, 'created_at' => self::PAST, 'slug' => 'open', 'is_private' => 0],
-                ['id' => 2, 'title' => 'Hidden discussion', 'user_id' => 1, 'created_at' => self::PAST, 'slug' => 'hidden', 'is_private' => 0, 'hidden_at' => self::PAST],
+                // A first post and comment count, or core hides the discussion from the member anyway.
+                ['id' => 1, 'title' => 'Open discussion', 'user_id' => 1, 'created_at' => self::PAST, 'slug' => 'open', 'is_private' => 0, 'comment_count' => 1, 'first_post_id' => 1, 'last_post_number' => 1],
+                ['id' => 2, 'title' => 'Hidden discussion', 'user_id' => 1, 'created_at' => self::PAST, 'slug' => 'hidden', 'is_private' => 0, 'hidden_at' => self::PAST, 'comment_count' => 1, 'first_post_id' => 2, 'last_post_number' => 1],
+            ],
+            'posts' => [
+                ['id' => 1, 'discussion_id' => 1, 'number' => 1, 'user_id' => 1, 'created_at' => self::PAST, 'type' => 'comment', 'content' => '<t><p>Opening post</p></t>'],
+                ['id' => 2, 'discussion_id' => 2, 'number' => 1, 'user_id' => 1, 'created_at' => self::PAST, 'type' => 'comment', 'content' => '<t><p>Opening post</p></t>'],
             ],
             'drafts' => [
                 $this->draft(['id' => 1, 'relationships' => json_encode(['discussion' => ['data' => ['id' => '1']]])]),
@@ -169,13 +174,17 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     }
 
     #[Test]
-    public function malformed_discussion_id_skips_the_draft_without_stopping_the_run(): void
+    public function malformed_discussion_ids_skip_the_draft_without_stopping_the_run(): void
     {
-        $this->database()->table('drafts')->insert($this->draft(['id' => 2, 'relationships' => json_encode(['discussion' => ['data' => ['id' => []]]])]));
+        foreach ([2 => [], 4 => 'abc', 5 => '99999999999999999999'] as $id => $discussionId) {
+            $this->database()->table('drafts')->insert($this->draft(['id' => $id, 'relationships' => json_encode(['discussion' => ['data' => ['id' => $discussionId]]])]));
+        }
 
         $this->runCommand(['command' => 'drafts:publish']);
 
-        $this->assertSame($this->trans('fof-drafts.console.cannot_reply_error'), $this->draftError(2));
+        foreach ([2, 4, 5] as $id) {
+            $this->assertSame($this->trans('fof-drafts.console.cannot_reply_error'), $this->draftError($id));
+        }
         $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->count());
     }
 
