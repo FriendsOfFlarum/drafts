@@ -41,6 +41,9 @@ class PublishDraftsTest extends ConsoleTestCase
             'users' => [
                 $this->normalUser(),
             ],
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'user.scheduleDrafts'],
+            ],
             'drafts' => [
                 // ID 1 — null title (past due)
                 $this->discussionDraft(['id' => 1, 'title' => null, 'scheduled_for' => self::PAST]),

@@ -10,11 +10,13 @@ fof-drafts:
       schedule_log_output: Append scheduler output to log storage
   api:
     empty_draft_message: There's nothing to save in this draft yet.
+    scheduled_in_past_error: A draft can't be scheduled in the past.
   console:
     scheduled_drafts_disabled: Scheduled drafts are currently disabled in settings.
     no_title_error: "Draft skipped: discussion title is missing."
     cannot_reply_error: "Draft skipped: you can no longer reply to this discussion."
     cannot_start_discussion_error: "Draft skipped: you don't have permission to start discussions."
+    cannot_schedule_error: "Draft skipped: you no longer have permission to schedule drafts."
   ref:
     schedule_draft: Schedule draft
   forum:

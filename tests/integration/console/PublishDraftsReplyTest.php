@@ -39,6 +39,9 @@ class PublishDraftsReplyTest extends ConsoleTestCase
             'users' => [
                 $this->normalUser(),
             ],
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'user.scheduleDrafts'],
+            ],
             'discussions' => [
                 [
                     'id'         => 1,
