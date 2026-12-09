@@ -6,9 +6,6 @@ import FormModal, { IFormModalAttrs } from 'flarum/common/components/FormModal';
 import LoadingIndicator from 'flarum/common/components/LoadingIndicator';
 import type Draft from '../models/Draft';
 
-const CurrentDate = dayjs().format('YYYY-MM-DD');
-const CurrentTime = dayjs().format('HH:mm');
-
 interface ScheduleDraftModalAttrs extends IFormModalAttrs {
   draft: Draft;
 }
@@ -23,8 +20,10 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
   oninit(vnode: any) {
     super.oninit(vnode);
 
-    this.date = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()).format('YYYY-MM-DD') : CurrentDate;
-    this.time = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()).format('HH:mm') : CurrentTime;
+    // Computed on open: the server refuses a time in the past.
+    const initial = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()) : dayjs();
+    this.date = initial.format('YYYY-MM-DD');
+    this.time = initial.format('HH:mm');
 
     this.previewFormatString = app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview_formatter')[0] as string;
   }
@@ -86,7 +85,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
               name="scheduledForDate"
               className="FormControl"
               type="date"
-              min={CurrentDate}
+              min={dayjs().format('YYYY-MM-DD')}
               value={this.date}
               onchange={(dateEvent: Event) => (this.date = (dateEvent.target as HTMLInputElement).value)}
             />

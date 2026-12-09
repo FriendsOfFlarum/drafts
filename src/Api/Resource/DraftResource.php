@@ -106,7 +106,10 @@ class DraftResource extends Resource\AbstractDatabaseResource
                 ->writable(),
             Schema\DateTime::make('scheduledFor')
                 ->nullable()
-                ->writable(fn (Draft $draft, Context $context) => $context->getActor()->can('user.scheduleDrafts')),
+                ->writable(fn (Draft $draft, Context $context) => $context->getActor()->can('user.scheduleDrafts'))
+                // Published posts take this as their date. A minute of slack for the dialog, which works in whole minutes.
+                ->rule(fn () => 'after_or_equal:'.Carbon::now()->startOfMinute()->subMinute()->toIso8601String())
+                ->validationMessages(['scheduledFor.after_or_equal' => $this->translator->trans('fof-drafts.api.scheduled_in_past_error')]),
             Schema\Str::make('scheduledValidationError')
                 ->nullable(),
             Schema\Boolean::make('clearValidationError')

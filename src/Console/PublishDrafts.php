@@ -17,6 +17,8 @@ use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
+use Flarum\Post\Post;
+use Flarum\Post\PostCreationThrottler;
 use Flarum\Foundation\ValidationException;
 use Flarum\Settings\SettingsRepositoryInterface;
 use FoF\Drafts\Draft;
@@ -56,10 +58,20 @@ class PublishDrafts extends AbstractCommand
             // A skipped draft waits for its author to see the error and reschedule it, which clears it.
             ->where(fn ($query) => $query->whereNull('scheduled_validation_error')->orWhere('scheduled_validation_error', ''))
             ->with('user')
+            ->orderBy('scheduled_for')
+            ->orderBy('id')
             ->get();
+
+        /** @var array<int, true> $publishedFor */
+        $publishedFor = [];
 
         foreach ($due as $draft) {
             try {
+                if ($draft->user->cannot('user.scheduleDrafts')) {
+                    $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_schedule_error'), 'its author can no longer schedule drafts');
+                    continue;
+                }
+
                 $relationships = $draft->relationships;
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
@@ -71,6 +83,11 @@ class PublishDrafts extends AbstractCommand
 
                     if (!$discussion || $draft->user->cannot('reply', $discussion)) {
                         $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_reply_error'), 'its author can no longer reply to discussion '.($discussionId ?: '?'));
+                        continue;
+                    }
+
+                    if ($this->mustWait($draft, $publishedFor)) {
+                        $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
                         continue;
                     }
 
@@ -110,6 +127,11 @@ class PublishDrafts extends AbstractCommand
                         continue;
                     }
 
+                    if ($this->mustWait($draft, $publishedFor)) {
+                        $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
+                        continue;
+                    }
+
                     $this->info('Publishing draft discussion');
 
                     // Create a new discussion using JsonApi
@@ -142,6 +164,7 @@ class PublishDrafts extends AbstractCommand
                     $this->info("Published draft discussion: $discussion->id");
                 }
                 $draft->delete();
+                $publishedFor[$draft->user_id] = true;
             } catch (ValidationException $e) {
                 $this->skip($draft, $e->getMessage(), $e->getMessage());
             }
@@ -162,5 +185,28 @@ class PublishDrafts extends AbstractCommand
             ->update(['scheduled_validation_error' => $error]);
 
         $this->error("Draft {$draft->id} skipped: {$reason}.");
+    }
+
+    /**
+     * Core's post throttle is HTTP middleware, which process() never goes through. Published posts
+     * take their schedule as their date, so a draft published earlier in this run is counted too.
+     *
+     * @param array<int, true> $publishedFor
+     */
+    protected function mustWait(Draft $draft, array $publishedFor): bool
+    {
+        if ($draft->user->can('postWithoutThrottle')) {
+            return false;
+        }
+
+        if (isset($publishedFor[$draft->user_id])) {
+            return true;
+        }
+
+        $since = Carbon::now()->subSeconds(PostCreationThrottler::$timeout);
+
+        return Post::where('user_id', $draft->user_id)
+            ->where(fn ($query) => $query->where('created_at', '>=', $since)->orWhere('edited_at', '>=', $since))
+            ->exists();
     }
 }

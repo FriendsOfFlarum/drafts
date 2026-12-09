@@ -11,6 +11,7 @@
 
 namespace FoF\Drafts\Tests\integration\console;
 
+use Carbon\Carbon;
 use Flarum\Group\PermissionCache;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
@@ -43,6 +44,9 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
             'posts' => [
                 ['id' => 1, 'discussion_id' => 1, 'number' => 1, 'user_id' => 1, 'created_at' => self::PAST, 'type' => 'comment', 'content' => '<t><p>Opening post</p></t>'],
                 ['id' => 2, 'discussion_id' => 2, 'number' => 1, 'user_id' => 1, 'created_at' => self::PAST, 'type' => 'comment', 'content' => '<t><p>Opening post</p></t>'],
+            ],
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'user.scheduleDrafts'],
             ],
             'drafts' => [
                 $this->draft(['id' => 1, 'relationships' => json_encode(['discussion' => ['data' => ['id' => '1']]])]),
@@ -155,18 +159,18 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     {
         $this->revokeFromMembers('startDiscussion');
         $this->runCommand(['command' => 'drafts:publish']);
-        $this->grantToMembers('startDiscussion');
+        $this->revokeFromMembers('user.scheduleDrafts');
 
         $this->reschedule(3, false);
-        $this->runCommand(['command' => 'drafts:publish']);
 
-        $this->assertSame(0, $this->database()->table('discussions')->where('user_id', 2)->count());
         $this->assertSame($this->trans('fof-drafts.console.cannot_start_discussion_error'), $this->draftError(3));
     }
 
     #[Test]
     public function discussion_is_published_when_the_author_may_start_one(): void
     {
+        // Draft 1 is published in the same run.
+        $this->grantToMembers('postWithoutThrottle');
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->where('title', 'A new discussion')->count());
@@ -180,6 +184,8 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
             $this->database()->table('drafts')->insert($this->draft(['id' => $id, 'relationships' => json_encode(['discussion' => ['data' => ['id' => $discussionId]]])]));
         }
 
+        // Draft 1 is published in the same run.
+        $this->grantToMembers('postWithoutThrottle');
         $this->runCommand(['command' => 'drafts:publish']);
 
         foreach ([2, 4, 5] as $id) {
@@ -194,7 +200,8 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $attributes = ['clearValidationError' => true];
 
         if ($withSchedule) {
-            $attributes['scheduledFor'] = '2021-01-01T00:00:00+00:00';
+            // The current minute: the earliest the API accepts, and already due.
+            $attributes['scheduledFor'] = Carbon::now()->startOfMinute()->toIso8601String();
         }
 
         $response = $this->send($this->request('PATCH', "/api/drafts/{$draftId}", [
@@ -203,5 +210,42 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         ]));
 
         $this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+    }
+
+    #[Test]
+    public function draft_is_not_published_when_the_author_can_no_longer_schedule(): void
+    {
+        $this->revokeFromMembers('user.scheduleDrafts');
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(0, $this->postsBy(2, 1));
+        $this->assertSame($this->trans('fof-drafts.console.cannot_schedule_error'), $this->draftError(1));
+        $this->assertSame($this->trans('fof-drafts.console.cannot_schedule_error'), $this->draftError(3));
+    }
+
+    #[Test]
+    public function an_author_gets_one_draft_published_per_run_like_the_post_throttle(): void
+    {
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(1, $this->postsBy(2, 1), 'the earliest scheduled draft goes first');
+        $this->assertSame(0, $this->database()->table('discussions')->where('user_id', 2)->count());
+        $this->assertSame('', (string) $this->draftError(3), 'a deferred draft is not marked as skipped');
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->count());
+    }
+
+    #[Test]
+    public function an_author_who_may_post_without_throttle_gets_every_draft_published(): void
+    {
+        $this->grantToMembers('postWithoutThrottle');
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(1, $this->postsBy(2, 1));
+        $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->count());
     }
 }
