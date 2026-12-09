@@ -43,7 +43,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     }
 
     return [
-      this.attrs.draft.scheduledFor() ? (
+      this.attrs.draft.scheduledFor() && !this.attrs.draft.scheduledValidationError() ? (
         <div className="Modal-alert">
           <Alert type="success" dismissible={false}>
             {app.translator.trans('fof-drafts.forum.schedule_draft_modal.scheduled_text', {
@@ -59,7 +59,8 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
           <Alert type="error" dismissible={false}>
             {app.translator.trans('fof-drafts.forum.schedule_draft_modal.scheduled_error', {
               error: this.attrs.draft.scheduledValidationError(),
-            })}
+            })}{' '}
+            {app.translator.trans('fof-drafts.forum.schedule_draft_modal.reschedule_hint')}
           </Alert>
         </div>
       ) : (
@@ -98,11 +99,13 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
             />
           </div>
           {}
-          <div class="Form-group ScheduleDraftModal-datePreview">
-            {app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview', {
-              datetime: this.formattedDateTime(),
-            })}
-          </div>
+          {(this.changed() || !this.attrs.draft.scheduledValidationError()) && (
+            <div class="Form-group ScheduleDraftModal-datePreview">
+              {app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview', {
+                datetime: this.formattedDateTime(),
+              })}
+            </div>
+          )}
           <div className="Form-group ScheduleDraftModal-submitButtons">
             {}
             {this.isScheduled() && (

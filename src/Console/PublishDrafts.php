@@ -16,6 +16,7 @@ use Flarum\Api\JsonApi;
 use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
+use Flarum\Discussion\Discussion;
 use Flarum\Foundation\ValidationException;
 use Flarum\Settings\SettingsRepositoryInterface;
 use FoF\Drafts\Draft;
@@ -51,12 +52,28 @@ class PublishDrafts extends AbstractCommand
             return AbstractCommand::FAILURE;
         }
 
-        foreach (Draft::where('scheduled_for', '<=', Carbon::now())->with('user')->get() as $draft) {
+        $due = Draft::where('scheduled_for', '<=', Carbon::now())
+            // A skipped draft waits for its author to see the error and reschedule it, which clears it.
+            ->where(fn ($query) => $query->whereNull('scheduled_validation_error')->orWhere('scheduled_validation_error', ''))
+            ->with('user')
+            ->get();
+
+        foreach ($due as $draft) {
             try {
                 $relationships = $draft->relationships;
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
-                    $discussionId = $relationships['discussion']['data']['id'];
+                    // The draft's relationships are free-form; only look up an id the discussions table can hold.
+                    $discussionId = filter_var($relationships['discussion']['data']['id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+
+                    // process() runs the endpoint without its permission checks, so they're repeated here.
+                    $discussion = $discussionId === false ? null : Discussion::whereVisibleTo($draft->user)->find($discussionId);
+
+                    if (!$discussion || $draft->user->cannot('reply', $discussion)) {
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_reply_error'), 'its author can no longer reply to discussion '.($discussionId ?: '?'));
+                        continue;
+                    }
+
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
                     // Create a post reply using JsonApi
@@ -84,9 +101,12 @@ class PublishDrafts extends AbstractCommand
                     $post->save();
                 } else {
                     if (empty(trim((string) $draft->title))) {
-                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.no_title_error');
-                        $draft->save();
-                        $this->error("Draft {$draft->id} skipped: discussion title is missing.");
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.no_title_error'), 'discussion title is missing');
+                        continue;
+                    }
+
+                    if ($draft->user->cannot('startDiscussion')) {
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_start_discussion_error'), 'its author can no longer start discussions');
                         continue;
                     }
 
@@ -123,14 +143,24 @@ class PublishDrafts extends AbstractCommand
                 }
                 $draft->delete();
             } catch (ValidationException $e) {
-                $draft->scheduled_validation_error = $e->getMessage();
-                $draft->save();
-                echo $e->getMessage();
+                $this->skip($draft, $e->getMessage(), $e->getMessage());
             }
         }
 
         $this->info('Done.');
 
         return AbstractCommand::SUCCESS;
+    }
+
+    /**
+     * Records why the draft wasn't published, unless its author has rescheduled it since this run loaded it.
+     */
+    protected function skip(Draft $draft, string $error, string $reason): void
+    {
+        Draft::whereKey($draft->id)
+            ->where('scheduled_for', $draft->scheduled_for)
+            ->update(['scheduled_validation_error' => $error]);
+
+        $this->error("Draft {$draft->id} skipped: {$reason}.");
     }
 }

@@ -13,6 +13,8 @@ fof-drafts:
   console:
     scheduled_drafts_disabled: Scheduled drafts are currently disabled in settings.
     no_title_error: "Draft skipped: discussion title is missing."
+    cannot_reply_error: "Draft skipped: you can no longer reply to this discussion."
+    cannot_start_discussion_error: "Draft skipped: you don't have permission to start discussions."
   ref:
     schedule_draft: Schedule draft
   forum:
@@ -38,7 +40,8 @@ fof-drafts:
       title: => fof-drafts.ref.schedule_draft
       text: Schedule your draft to automatically post at a later time!
       scheduled_text: Currently scheduled to post on {datetime}.
-      scheduled_error: "Unable to schedule draft: {error}."
+      scheduled_error: "Unable to schedule draft: {error}"
+      reschedule_hint: Reschedule it to try again.
       unschedule_button: Unschedule
       unschedule_warning: Are you sure you want to unschedule this draft?
       reschedule_button: Reschedule
