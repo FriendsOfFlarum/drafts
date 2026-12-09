@@ -5,7 +5,7 @@ export default class DraftsListState {
     hasNextPage: boolean;
     nextOffset: number;
     cache: any[];
-    deleteDraft(draft: Draft): void;
+    deleteDraft(draft: Draft): Promise<void>;
     scheduleDraft(draft: Draft): void;
     showComposer(draft: Draft): Promise<any> | undefined;
     load(): void;
