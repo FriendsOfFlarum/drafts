@@ -106,4 +106,22 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $this->assertSame(0, $this->database()->table('discussions')->where('user_id', 2)->count());
         $this->assertSame('fof-drafts.console.cannot_start_discussion_error', $this->draftError(3));
     }
+
+    #[Test]
+    public function skipped_draft_waits_for_its_author_to_reschedule_it(): void
+    {
+        $this->database()->table('drafts')->insert($this->draft(['id' => 2, 'relationships' => json_encode(['discussion' => ['data' => ['id' => '2']]])]));
+
+        $this->runCommand(['command' => 'drafts:publish']);
+        $this->database()->table('discussions')->where('id', 2)->update(['hidden_at' => null]);
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(0, $this->postsBy(2, 2), 'a skipped draft must not publish later, backdated, without its author knowing');
+
+        // Rescheduling clears the error (DraftResource's clearValidationError).
+        $this->database()->table('drafts')->where('id', 2)->update(['scheduled_validation_error' => '']);
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(1, $this->postsBy(2, 2));
+    }
 }

@@ -52,7 +52,13 @@ class PublishDrafts extends AbstractCommand
             return AbstractCommand::FAILURE;
         }
 
-        foreach (Draft::where('scheduled_for', '<=', Carbon::now())->with('user')->get() as $draft) {
+        $due = Draft::where('scheduled_for', '<=', Carbon::now())
+            // A skipped draft waits for its author to see the error and reschedule it, which clears it.
+            ->where(fn ($query) => $query->whereNull('scheduled_validation_error')->orWhere('scheduled_validation_error', ''))
+            ->with('user')
+            ->get();
+
+        foreach ($due as $draft) {
             try {
                 $relationships = $draft->relationships;
 
