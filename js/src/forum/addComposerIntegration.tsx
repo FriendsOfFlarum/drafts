@@ -1,4 +1,5 @@
 import { extend, override } from 'flarum/common/extend';
+import type Mithril from 'mithril';
 import Stream from 'flarum/common/utils/Stream';
 import Button from 'flarum/common/components/Button';
 import ComposerState from 'flarum/forum/states/ComposerState';
@@ -7,6 +8,7 @@ import haptic from 'flarum/common/utils/haptic';
 import deepEqual from './utils/deepEqual';
 import { adjustDraftCount } from './utils/draftCount';
 import fillRelationship from './utils/fillRelationship';
+import type Draft from './models/Draft';
 
 export default function () {
   // Add changed() method to ComposerState
@@ -97,6 +99,13 @@ export default function () {
 
   // Add saveDraft() method to ComposerState
   ComposerState.prototype['saveDraft'] = function (this: ComposerState): void {
+    const draft = this.draft;
+
+    if (draft && draft.id() && !draft.exists) {
+      // Draft was deleted before autosave, no need to save.
+      return;
+    }
+
     this.saving = true;
     m.redraw();
 
@@ -109,13 +118,6 @@ export default function () {
       }, 300);
       m.redraw();
     };
-
-    const draft = this.draft;
-
-    if (draft && draft.id() && !draft.exists) {
-      // Draft was deleted before autosave, no need to save.
-      return;
-    }
 
     // Helper to serialize relationships for API and filter read-only fields
     const serializeRelationships = (draftData: any): any => {
@@ -243,7 +245,7 @@ export default function () {
 
     Promise.resolve(loaded).then(
       (componentClass) => {
-        // load() resolves empty when preventExit() kept the current body (and its timer).
+        // load() resolves empty when confirmExit() kept the current body (and its timer).
         if (!componentClass) return;
 
         if (
@@ -261,6 +263,9 @@ export default function () {
           // Check every second, so a save comes the full interval after the first unsaved
           // change rather than on a clock that started when the composer opened.
           this.autosaveInterval = setInterval(() => {
+            // Dialogs don't pause timers: don't save what the user may be discarding or deleting.
+            if (this.pendingDraftExit || this.isConfirmingExit() || app.modal.isModalOpen()) return;
+
             if (!this.changed?.()) {
               changedSince = null;
               return;
@@ -286,36 +291,53 @@ export default function () {
     if (this.autosaveInterval) clearInterval(this.autosaveInterval);
   });
 
-  // Override preventExit to handle drafts
-  override(ComposerState.prototype, 'preventExit', function (this: ComposerState, original: () => boolean | void) {
-    if (this.body && this.body.componentClass && this.draft) {
-      this.body.attrs.confirmExit = app.translator.trans('fof-drafts.forum.composer.exit_alert') as string;
-    }
+  const isEmptyDraft = (draft: Draft): boolean => draft.exists && !draft.title() && !draft.content();
 
-    let prevented: boolean = false;
-    if (this.changed?.()) {
-      const result = original();
-      prevented = result === true;
-    }
+  // changed() returns false whenever the composer has no content, which a title-only discussion draft can be.
+  const emptyBodyDiffers = (composer: ComposerState, draft: Draft): boolean =>
+    !composer.fields?.content() && (!!draft.content() || (composer.data?.()?.title || '') !== (draft.title() || ''));
 
-    if (prevented) return prevented;
-
-    if (!this.body || !this.body.componentClass) return;
-
+  // Model.save() updates the draft before the request is sent, so a save in flight is still at risk.
+  override(ComposerState.prototype, 'hasUnsavedChanges', function (this: ComposerState, original: () => boolean) {
     const draft = this.draft;
-    if (
-      draft &&
-      !draft.title() &&
-      !draft.content() &&
-      confirm(app.translator.trans('fof-drafts.forum.composer.discard_empty_draft_alert') as string)
-    ) {
-      draft.delete().then(() => {
-        adjustDraftCount(-1);
-        m.redraw();
-      });
-    }
 
-    return prevented;
+    return original() && (!draft?.exists || !!this.saving || !!this.changed?.() || emptyBodyDiffers(this, draft));
+  });
+
+  override(ComposerState.prototype, 'needsExitConfirmation', function (this: ComposerState, original: () => boolean) {
+    return original() || (this.isVisible() && !!this.draft && isEmptyDraft(this.draft));
+  });
+
+  override(ComposerState.prototype, 'exitConfirmationMessage', function (this: ComposerState, original: () => Mithril.Children) {
+    return this.draft?.exists ? app.translator.trans('fof-drafts.forum.composer.exit_alert') : original();
+  });
+
+  override(ComposerState.prototype, 'confirmExit', function (this: ComposerState, original: () => Promise<boolean>) {
+    const draft = this.draft;
+
+    if (!draft?.exists || !this.needsExitConfirmation()) return original();
+
+    // close() and load() can both be waiting on the answer; ask once.
+    return (this.pendingDraftExit ??= (async () => {
+      if (this.hasUnsavedChanges() && !(await original())) return false;
+
+      if (
+        isEmptyDraft(draft) &&
+        (await app.confirm({
+          message: app.translator.trans('fof-drafts.forum.composer.discard_empty_draft_alert'),
+          confirmText: app.translator.trans('core.forum.composer.discard_button'),
+          cancelText: app.translator.trans('fof-drafts.forum.composer.keep_empty_draft_button'),
+          danger: true,
+        }))
+      ) {
+        draft.delete().then(() => {
+          adjustDraftCount(-1);
+          m.redraw();
+        });
+      }
+
+      return true;
+    })().finally(() => (this.pendingDraftExit = null)));
   });
 
   // Initialize composer body with draft data
