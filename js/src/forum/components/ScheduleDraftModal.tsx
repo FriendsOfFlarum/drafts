@@ -173,7 +173,6 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
       this.loading = true;
       m.redraw();
 
-      // Save draft with no scheduled post time
       this.attrs.draft
         .save({ scheduledFor: null, clearValidationError: true })
         .then(() => {

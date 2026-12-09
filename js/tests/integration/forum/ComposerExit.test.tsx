@@ -1,6 +1,7 @@
 import app from 'flarum/forum/app';
 import ComposerState from 'flarum/forum/states/ComposerState';
 import ReplyComposer from 'flarum/forum/components/ReplyComposer';
+import DraftsList from '../../../src/forum/components/DraftsList';
 import DraftsListState from '../../../src/forum/states/DraftsListState';
 import { jest } from '@jest/globals';
 import addComposerIntegration from '../../../src/forum/addComposerIntegration';
@@ -13,7 +14,12 @@ beforeAll(() => {
   app.forum.pushAttributes({ canSaveDrafts: true });
 });
 
+let preferences: Record<string, unknown>;
+
+beforeEach(() => (preferences = app.session.user!.preferences()));
+
 afterEach(() => {
+  app.session.user!.pushAttributes({ preferences });
   jest.useRealTimers();
   app.composer.hide();
   jest.restoreAllMocks();
@@ -106,13 +112,11 @@ describe('closing the composer with a draft', () => {
     expect(app.composer.body.attrs.next).toBe(true);
   });
 
-  it('does not autosave while the user is being asked whether to discard', async () => {
-    const user = app.session.user!;
-    const preferences = user.preferences();
-    user.pushAttributes({ preferences: { ...preferences, draftAutosaveEnable: true, draftAutosaveInterval: 6 } });
+  it('pauses autosave while the user is asked whether to discard, and resumes it if they keep writing', async () => {
+    app.session.user!.pushAttributes({ preferences: { ...preferences, draftAutosaveEnable: true, draftAutosaveInterval: 6 } });
     jest.useFakeTimers();
     jest.spyOn(app.composer, 'bodyMatches').mockReturnValue(true);
-    const request = jest.spyOn(app, 'request').mockResolvedValue(undefined as any);
+    const request = jest.spyOn(app, 'request').mockResolvedValue({ data: { type: 'drafts', id: '7', attributes: {} } } as any);
     let answer!: (confirmed: boolean) => void;
     jest.spyOn(app, 'confirm').mockReturnValue(new Promise((resolve) => (answer = resolve)));
     await openWithDraft('Saved by autosave', '');
@@ -123,9 +127,28 @@ describe('closing the composer with a draft', () => {
 
     expect(request).not.toHaveBeenCalled();
 
-    answer(true);
+    answer(false);
     await closed;
-    user.pushAttributes({ preferences });
+    jest.advanceTimersByTime(8000);
+
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses autosave while another dialog, such as deleting this draft, is open', async () => {
+    app.session.user!.pushAttributes({ preferences: { ...preferences, draftAutosaveEnable: true, draftAutosaveInterval: 6 } });
+    jest.useFakeTimers();
+    jest.spyOn(app.composer, 'bodyMatches').mockReturnValue(true);
+    const request = jest.spyOn(app, 'request').mockResolvedValue({ data: { type: 'drafts', id: '7', attributes: {} } } as any);
+    const modalOpen = jest.spyOn(app.modal, 'isModalOpen').mockReturnValue(true);
+    await openWithDraft('Saved by autosave', '');
+    app.composer.fields.content('Typed while the dialog is open');
+
+    jest.advanceTimersByTime(10000);
+    expect(request).not.toHaveBeenCalled();
+
+    modalOpen.mockReturnValue(false);
+    jest.advanceTimersByTime(8000);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -161,9 +184,32 @@ describe('leaving the page with a draft', () => {
     app.composer.saving = false;
   });
 
-  it("leaves a draft with no content to core's check", async () => {
-    await openWithDraft('', 'Text the user cleared');
+  // A discussion composer: core counts any title as a change, and data() carries the title.
+  async function openTitleOnlyDraft(title: string) {
+    const draft = await openWithDraft('', '');
     await flushPromises();
+    draft.pushAttributes({ title: 'Saved title' });
+    app.composer.preventClosingWhen(() => !!title || !!app.composer.fields.content(), 'Core discard message');
+    (app.composer as any).data = () => ({ title, content: app.composer.fields.content() });
+  }
+
+  it('does not count an unchanged title-only draft', async () => {
+    await openTitleOnlyDraft('Saved title');
+
+    expect(app.composer.hasUnsavedChanges()).toBe(false);
+  });
+
+  it('counts an edited title on a draft with no content', async () => {
+    await openTitleOnlyDraft('Edited title');
+
+    expect(app.composer.hasUnsavedChanges()).toBe(true);
+  });
+
+  it('counts content the user cleared from a draft', async () => {
+    await openWithDraft('Saved by autosave', 'Saved by autosave');
+    await flushPromises();
+    app.composer.preventClosingWhen(() => true, 'Core discard message');
+    app.composer.fields.content('');
 
     expect(app.composer.hasUnsavedChanges()).toBe(true);
   });
@@ -192,5 +238,41 @@ describe('deleting the open draft from the drafts list', () => {
     await flushPromises();
 
     expect(app.composer.isVisible()).toBe(true);
+  });
+
+  it('does not close a composer opened while the delete request was running', async () => {
+    let deleted!: () => void;
+    jest.spyOn(app, 'request').mockReturnValue(new Promise<any>((resolve) => (deleted = () => resolve(undefined))));
+    jest.spyOn(app, 'confirm').mockResolvedValue(true);
+    const draft = await openWithDraft('Saved by autosave', '');
+    await flushPromises();
+
+    const deleting = new DraftsListState().deleteDraft(draft);
+    await flushPromises();
+    app.composer.draft = null;
+    app.composer.fields.content('');
+    deleted();
+    await deleting;
+    await flushPromises();
+
+    expect(app.composer.isVisible()).toBe(true);
+  });
+});
+
+describe('deleting all drafts while one is open', () => {
+  it('stops treating it as saved, without leaving autosave stuck', async () => {
+    const request = jest.spyOn(app, 'request').mockResolvedValue(undefined as any);
+    jest.spyOn(app, 'confirm').mockResolvedValue(true);
+    await openWithDraft('Saved by autosave', '');
+    await flushPromises();
+
+    await DraftsList.prototype.deleteAll.call({ attrs: { state: new DraftsListState() } }, { currentTarget: document.createElement('div') } as any);
+    await flushPromises();
+    app.composer.fields.content('Saved by autosave, then more');
+    app.composer.saveDraft!();
+
+    expect(app.composer.hasUnsavedChanges()).toBe(true);
+    expect(app.composer.saving).toBeFalsy();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 });

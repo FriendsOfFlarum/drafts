@@ -99,6 +99,13 @@ export default function () {
 
   // Add saveDraft() method to ComposerState
   ComposerState.prototype['saveDraft'] = function (this: ComposerState): void {
+    const draft = this.draft;
+
+    if (draft && draft.id() && !draft.exists) {
+      // Draft was deleted before autosave, no need to save.
+      return;
+    }
+
     this.saving = true;
     m.redraw();
 
@@ -111,13 +118,6 @@ export default function () {
       }, 300);
       m.redraw();
     };
-
-    const draft = this.draft;
-
-    if (draft && draft.id() && !draft.exists) {
-      // Draft was deleted before autosave, no need to save.
-      return;
-    }
 
     // Helper to serialize relationships for API and filter read-only fields
     const serializeRelationships = (draftData: any): any => {
@@ -263,8 +263,8 @@ export default function () {
           // Check every second, so a save comes the full interval after the first unsaved
           // change rather than on a clock that started when the composer opened.
           this.autosaveInterval = setInterval(() => {
-            // Unlike the browser's confirm(), the exit dialog doesn't pause timers: don't save what the user may be discarding.
-            if (this.pendingDraftExit || this.isConfirmingExit()) return;
+            // Dialogs don't pause timers: don't save what the user may be discarding or deleting.
+            if (this.pendingDraftExit || this.isConfirmingExit() || app.modal.isModalOpen()) return;
 
             if (!this.changed?.()) {
               changedSince = null;
@@ -293,11 +293,15 @@ export default function () {
 
   const isEmptyDraft = (draft: Draft): boolean => draft.exists && !draft.title() && !draft.content();
 
-  // With a saved draft, only what autosave hasn't saved yet is at risk. Model.save() updates the
-  // draft before the request is sent, so a save in flight still counts; changed() ignores drafts
-  // with no content, so those are left to core.
+  // changed() returns false whenever the composer has no content, which a title-only discussion draft can be.
+  const emptyBodyDiffers = (composer: ComposerState, draft: Draft): boolean =>
+    !composer.fields?.content() && (!!draft.content() || (composer.data?.()?.title || '') !== (draft.title() || ''));
+
+  // Model.save() updates the draft before the request is sent, so a save in flight is still at risk.
   override(ComposerState.prototype, 'hasUnsavedChanges', function (this: ComposerState, original: () => boolean) {
-    return original() && (!this.draft?.exists || !!this.saving || !this.fields?.content() || !!this.changed?.());
+    const draft = this.draft;
+
+    return original() && (!draft?.exists || !!this.saving || !!this.changed?.() || emptyBodyDiffers(this, draft));
   });
 
   override(ComposerState.prototype, 'needsExitConfirmation', function (this: ComposerState, original: () => boolean) {
