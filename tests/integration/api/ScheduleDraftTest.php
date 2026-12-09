@@ -16,6 +16,7 @@ use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use Flarum\Testing\integration\TestCase;
 use PHPUnit\Framework\Attributes\Test;
 use Psr\Http\Message\ResponseInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 class ScheduleDraftTest extends TestCase
 {
@@ -65,15 +66,20 @@ class ScheduleDraftTest extends TestCase
         $response = $this->schedule(Carbon::now()->subDay()->toIso8601String());
 
         $this->assertSame(422, $response->getStatusCode(), (string) $response->getBody());
+        $this->assertSame(
+            $this->app()->getContainer()->make(TranslatorInterface::class)->trans('fof-drafts.api.scheduled_in_past_error'),
+            json_decode((string) $response->getBody(), true)['errors'][0]['detail'] ?? null
+        );
         $this->assertNull($this->database()->table('drafts')->where('id', 1)->value('scheduled_for'));
     }
 
     #[Test]
     public function can_schedule_a_draft_in_the_future(): void
     {
-        $response = $this->schedule(Carbon::now()->addDay()->toIso8601String());
+        $response = $this->schedule('2099-06-01T12:00:00+00:00');
 
         $this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $this->assertSame('2099-06-01 12:00:00', $this->database()->table('drafts')->where('id', 1)->value('scheduled_for'));
     }
 
     #[Test]

@@ -20,8 +20,9 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
   oninit(vnode: any) {
     super.oninit(vnode);
 
-    // A default from when the page loaded could already be in the past, which the server refuses.
-    const initial = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()) : dayjs();
+    // The server refuses a time in the past, which a skipped draft's schedule usually is.
+    const scheduled = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()) : null;
+    const initial = scheduled?.isAfter(dayjs()) ? scheduled : dayjs();
     this.date = initial.format('YYYY-MM-DD');
     this.time = initial.format('HH:mm');
 

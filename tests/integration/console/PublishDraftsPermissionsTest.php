@@ -119,6 +119,8 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     {
         $this->database()->table('drafts')->insert($this->draft(['id' => 2, 'relationships' => json_encode(['discussion' => ['data' => ['id' => '2']]])]));
 
+        // Draft 1 is published in the same run.
+        $this->grantToMembers('postWithoutThrottle');
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(0, $this->postsBy(2, 2));
@@ -128,6 +130,8 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     #[Test]
     public function discussion_is_not_published_when_the_author_can_no_longer_start_one(): void
     {
+        // Draft 1 is published in the same run.
+        $this->grantToMembers('postWithoutThrottle');
         $this->revokeFromMembers('startDiscussion');
 
         $this->runCommand(['command' => 'drafts:publish']);
@@ -158,6 +162,8 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     #[Test]
     public function clearing_the_error_without_permission_to_schedule_does_not_reactivate_the_draft(): void
     {
+        // Draft 1 is published in the same run.
+        $this->grantToMembers('postWithoutThrottle');
         $this->revokeFromMembers('startDiscussion');
         $this->runCommand(['command' => 'drafts:publish']);
         $this->revokeFromMembers('user.scheduleDrafts');
@@ -201,7 +207,6 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $attributes = ['clearValidationError' => true];
 
         if ($withSchedule) {
-            // Already due.
             $attributes['scheduledFor'] = Carbon::now()->startOfMinute()->toIso8601String();
         }
 
@@ -277,10 +282,15 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $cutoff = Carbon::now()->subMinute();
-        $this->assertTrue(Carbon::parse($this->database()->table('posts')->where('user_id', 2)->where('discussion_id', 1)->value('created_at'))->gte($cutoff), 'a reactivated draft is not backdated to its old schedule');
+        $reply = $this->database()->table('posts')->where('user_id', 2)->where('discussion_id', 1)->value('created_at');
         $discussion = $this->database()->table('discussions')->where('user_id', 2)->first();
+        $firstPost = $this->database()->table('posts')->where('id', $discussion?->first_post_id)->value('created_at');
+
+        $this->assertNotNull($reply);
+        $this->assertNotNull($firstPost);
+        $this->assertTrue(Carbon::parse($reply)->gte($cutoff), 'a reactivated draft is not backdated to its old schedule');
         $this->assertTrue(Carbon::parse($discussion->created_at)->gte($cutoff));
-        $this->assertTrue(Carbon::parse($this->database()->table('posts')->where('id', $discussion->first_post_id)->value('created_at'))->gte($cutoff));
+        $this->assertTrue(Carbon::parse($firstPost)->gte($cutoff));
     }
 
     #[Test]

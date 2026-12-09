@@ -72,6 +72,12 @@ class PublishDrafts extends AbstractCommand
                     continue;
                 }
 
+                // Checked before the per-draft lookups, so an author's backlog costs one draft's checks per run.
+                if ($mustWait[$draft->user_id] ?? false) {
+                    $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
+                    continue;
+                }
+
                 $relationships = $draft->relationships;
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
@@ -184,7 +190,7 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
-     * Core's post throttle is HTTP middleware, which process() never goes through.
+     * Mirrors core's PostCreationThrottler, which is HTTP middleware that process() never goes through.
      */
     protected function mustWait(Draft $draft): bool
     {
