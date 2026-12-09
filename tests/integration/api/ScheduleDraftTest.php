@@ -77,19 +77,29 @@ class ScheduleDraftTest extends TestCase
     }
 
     #[Test]
-    public function can_schedule_for_the_current_minute(): void
+    public function allows_a_minute_of_slack_for_the_dialog(): void
     {
-        // The schedule dialog works in whole minutes and may have been open a while.
-        $response = $this->schedule(Carbon::now()->startOfMinute()->subMinute()->toIso8601String());
+        Carbon::setTestNow('2026-06-01 12:00:30');
 
-        $this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $this->assertSame(200, $this->schedule('2026-06-01T11:59:00+00:00')->getStatusCode());
+        $this->assertSame(422, $this->schedule('2026-06-01T11:58:59+00:00')->getStatusCode());
     }
 
     #[Test]
     public function can_unschedule_a_draft(): void
     {
+        $this->database()->table('drafts')->where('id', 1)->update(['scheduled_for' => Carbon::now()->addDay()]);
+
         $response = $this->schedule(null);
 
         $this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $this->assertNull($this->database()->table('drafts')->where('id', 1)->value('scheduled_for'));
+    }
+
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+
+        parent::tearDown();
     }
 }

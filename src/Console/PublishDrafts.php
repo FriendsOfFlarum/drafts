@@ -62,8 +62,8 @@ class PublishDrafts extends AbstractCommand
             ->orderBy('id')
             ->get();
 
-        /** @var array<int, true> $publishedFor */
-        $publishedFor = [];
+        /** @var array<int, bool> $mustWait */
+        $mustWait = [];
 
         foreach ($due as $draft) {
             try {
@@ -86,7 +86,7 @@ class PublishDrafts extends AbstractCommand
                         continue;
                     }
 
-                    if ($this->mustWait($draft, $publishedFor)) {
+                    if ($mustWait[$draft->user_id] ??= $this->mustWait($draft)) {
                         $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
                         continue;
                     }
@@ -113,7 +113,6 @@ class PublishDrafts extends AbstractCommand
                             ],
                         ], [], ['actor' => $draft->user]);
 
-                    $post->created_at = $draft->scheduled_for;
                     $post->ip_address = $draft->ip_address;
                     $post->save();
                 } else {
@@ -127,7 +126,7 @@ class PublishDrafts extends AbstractCommand
                         continue;
                     }
 
-                    if ($this->mustWait($draft, $publishedFor)) {
+                    if ($mustWait[$draft->user_id] ??= $this->mustWait($draft)) {
                         $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
                         continue;
                     }
@@ -155,16 +154,13 @@ class PublishDrafts extends AbstractCommand
                             ],
                         ], [], ['actor' => $draft->user]);
 
-                    $discussion->created_at = $draft->scheduled_for;
-                    $discussion->firstPost->created_at = $draft->scheduled_for;
                     $discussion->firstPost->ip_address = $draft->ip_address;
-                    $discussion->save();
                     $discussion->firstPost->save();
 
                     $this->info("Published draft discussion: $discussion->id");
                 }
                 $draft->delete();
-                $publishedFor[$draft->user_id] = true;
+                $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
             } catch (ValidationException $e) {
                 $this->skip($draft, $e->getMessage(), $e->getMessage());
             }
@@ -188,19 +184,12 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
-     * Core's post throttle is HTTP middleware, which process() never goes through. Published posts
-     * take their schedule as their date, so a draft published earlier in this run is counted too.
-     *
-     * @param array<int, true> $publishedFor
+     * Core's post throttle is HTTP middleware, which process() never goes through.
      */
-    protected function mustWait(Draft $draft, array $publishedFor): bool
+    protected function mustWait(Draft $draft): bool
     {
         if ($draft->user->can('postWithoutThrottle')) {
             return false;
-        }
-
-        if (isset($publishedFor[$draft->user_id])) {
-            return true;
         }
 
         $since = Carbon::now()->subSeconds(PostCreationThrottler::$timeout);
