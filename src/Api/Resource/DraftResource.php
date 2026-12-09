@@ -111,8 +111,9 @@ class DraftResource extends Resource\AbstractDatabaseResource
                 ->nullable(),
             Schema\Boolean::make('clearValidationError')
                 ->writable()
-                ->set(function (Draft $draft, bool $value) {
-                    if ($value) {
+                ->set(function (Draft $draft, bool $value, Context $context) {
+                    // Clearing the error lets the draft publish again, which only scheduling should allow.
+                    if ($value && $context->getActor()->can('user.scheduleDrafts')) {
                         $draft->scheduled_validation_error = '';
                     }
                 }),

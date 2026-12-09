@@ -11,9 +11,11 @@
 
 namespace FoF\Drafts\Tests\integration\console;
 
+use Flarum\Group\PermissionCache;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 class PublishDraftsPermissionsTest extends ConsoleTestCase
 {
@@ -62,6 +64,24 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
     private function revokeFromMembers(string $permission): void
     {
         $this->database()->table('group_permission')->where('permission', $permission)->delete();
+        $this->forgetPermissions();
+    }
+
+    private function grantToMembers(string $permission): void
+    {
+        $this->database()->table('group_permission')->insertOrIgnore(['permission' => $permission, 'group_id' => 3]);
+        $this->forgetPermissions();
+    }
+
+    // Raw table writes bypass the Permission model events that clear core's cache.
+    private function forgetPermissions(): void
+    {
+        $this->app()->getContainer()->make(PermissionCache::class)->flush();
+    }
+
+    private function trans(string $key): string
+    {
+        return $this->app()->getContainer()->make(TranslatorInterface::class)->trans($key);
     }
 
     private function draftError(int $id): ?string
@@ -82,7 +102,7 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(0, $this->postsBy(2, 1));
-        $this->assertSame('fof-drafts.console.cannot_reply_error', $this->draftError(1));
+        $this->assertSame($this->trans('fof-drafts.console.cannot_reply_error'), $this->draftError(1));
     }
 
     #[Test]
@@ -93,7 +113,7 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(0, $this->postsBy(2, 2));
-        $this->assertSame('fof-drafts.console.cannot_reply_error', $this->draftError(2));
+        $this->assertSame($this->trans('fof-drafts.console.cannot_reply_error'), $this->draftError(2));
     }
 
     #[Test]
@@ -104,7 +124,7 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(0, $this->database()->table('discussions')->where('user_id', 2)->count());
-        $this->assertSame('fof-drafts.console.cannot_start_discussion_error', $this->draftError(3));
+        $this->assertSame($this->trans('fof-drafts.console.cannot_start_discussion_error'), $this->draftError(3));
     }
 
     #[Test]
@@ -118,10 +138,61 @@ class PublishDraftsPermissionsTest extends ConsoleTestCase
 
         $this->assertSame(0, $this->postsBy(2, 2), 'a skipped draft must not publish later, backdated, without its author knowing');
 
-        // Rescheduling clears the error (DraftResource's clearValidationError).
-        $this->database()->table('drafts')->where('id', 2)->update(['scheduled_validation_error' => '']);
+        $this->grantToMembers('user.scheduleDrafts');
+        $this->reschedule(2, true);
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertSame(1, $this->postsBy(2, 2));
+    }
+
+    #[Test]
+    public function clearing_the_error_without_permission_to_schedule_does_not_reactivate_the_draft(): void
+    {
+        $this->revokeFromMembers('startDiscussion');
+        $this->runCommand(['command' => 'drafts:publish']);
+        $this->grantToMembers('startDiscussion');
+
+        $this->reschedule(3, false);
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(0, $this->database()->table('discussions')->where('user_id', 2)->count());
+        $this->assertSame($this->trans('fof-drafts.console.cannot_start_discussion_error'), $this->draftError(3));
+    }
+
+    #[Test]
+    public function discussion_is_published_when_the_author_may_start_one(): void
+    {
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->where('title', 'A new discussion')->count());
+        $this->assertNull($this->database()->table('drafts')->find(3));
+    }
+
+    #[Test]
+    public function malformed_discussion_id_skips_the_draft_without_stopping_the_run(): void
+    {
+        $this->database()->table('drafts')->insert($this->draft(['id' => 2, 'relationships' => json_encode(['discussion' => ['data' => ['id' => []]]])]));
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame($this->trans('fof-drafts.console.cannot_reply_error'), $this->draftError(2));
+        $this->assertSame(1, $this->database()->table('discussions')->where('user_id', 2)->count());
+    }
+
+    private function reschedule(int $draftId, bool $withSchedule): void
+    {
+        $this->grantToMembers('user.saveDrafts');
+        $attributes = ['clearValidationError' => true];
+
+        if ($withSchedule) {
+            $attributes['scheduledFor'] = '2021-01-01T00:00:00+00:00';
+        }
+
+        $response = $this->send($this->request('PATCH', "/api/drafts/{$draftId}", [
+            'authenticatedAs' => 2,
+            'json'            => ['data' => ['type' => 'drafts', 'id' => (string) $draftId, 'attributes' => $attributes]],
+        ]));
+
+        $this->assertSame(200, $response->getStatusCode(), (string) $response->getBody());
     }
 }

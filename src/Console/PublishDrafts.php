@@ -66,12 +66,10 @@ class PublishDrafts extends AbstractCommand
                     $discussionId = $relationships['discussion']['data']['id'];
 
                     // process() runs the endpoint without its permission checks, so they're repeated here.
-                    $discussion = Discussion::whereVisibleTo($draft->user)->find($discussionId);
+                    $discussion = is_scalar($discussionId) ? Discussion::whereVisibleTo($draft->user)->find($discussionId) : null;
 
                     if (!$discussion || $draft->user->cannot('reply', $discussion)) {
-                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.cannot_reply_error');
-                        $draft->save();
-                        $this->error("Draft {$draft->id} skipped: its author can no longer reply to discussion {$discussionId}.");
+                        $this->skip($draft, 'fof-drafts.console.cannot_reply_error', 'its author can no longer reply to discussion '.(is_scalar($discussionId) ? $discussionId : '?'));
                         continue;
                     }
 
@@ -102,16 +100,12 @@ class PublishDrafts extends AbstractCommand
                     $post->save();
                 } else {
                     if (empty(trim((string) $draft->title))) {
-                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.no_title_error');
-                        $draft->save();
-                        $this->error("Draft {$draft->id} skipped: discussion title is missing.");
+                        $this->skip($draft, 'fof-drafts.console.no_title_error', 'discussion title is missing');
                         continue;
                     }
 
                     if ($draft->user->cannot('startDiscussion')) {
-                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.cannot_start_discussion_error');
-                        $draft->save();
-                        $this->error("Draft {$draft->id} skipped: its author can no longer start discussions.");
+                        $this->skip($draft, 'fof-drafts.console.cannot_start_discussion_error', 'its author can no longer start discussions');
                         continue;
                     }
 
@@ -157,5 +151,17 @@ class PublishDrafts extends AbstractCommand
         $this->info('Done.');
 
         return AbstractCommand::SUCCESS;
+    }
+
+    /**
+     * Records why the draft wasn't published, unless its author has rescheduled it since this run loaded it.
+     */
+    protected function skip(Draft $draft, string $errorKey, string $reason): void
+    {
+        Draft::whereKey($draft->id)
+            ->where('scheduled_for', $draft->scheduled_for)
+            ->update(['scheduled_validation_error' => $this->translator->trans($errorKey)]);
+
+        $this->error("Draft {$draft->id} skipped: {$reason}.");
     }
 }

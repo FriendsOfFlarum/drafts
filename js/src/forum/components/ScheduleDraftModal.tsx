@@ -43,7 +43,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     }
 
     return [
-      this.attrs.draft.scheduledFor() ? (
+      this.attrs.draft.scheduledFor() && !this.attrs.draft.scheduledValidationError() ? (
         <div className="Modal-alert">
           <Alert type="success" dismissible={false}>
             {app.translator.trans('fof-drafts.forum.schedule_draft_modal.scheduled_text', {
