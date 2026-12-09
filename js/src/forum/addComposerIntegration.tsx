@@ -1,4 +1,5 @@
 import { extend, override } from 'flarum/common/extend';
+import type Mithril from 'mithril';
 import Stream from 'flarum/common/utils/Stream';
 import Button from 'flarum/common/components/Button';
 import ComposerState from 'flarum/forum/states/ComposerState';
@@ -263,7 +264,7 @@ export default function () {
           // change rather than on a clock that started when the composer opened.
           this.autosaveInterval = setInterval(() => {
             // Unlike the browser's confirm(), the exit dialog doesn't pause timers: don't save what the user may be discarding.
-            if (this.pendingDraftExit || this['pendingExitConfirmation']) return;
+            if (this.pendingDraftExit || this.isConfirmingExit()) return;
 
             if (!this.changed?.()) {
               changedSince = null;
@@ -292,28 +293,29 @@ export default function () {
 
   const isEmptyDraft = (draft: Draft): boolean => draft.exists && !draft.title() && !draft.content();
 
-  // With a draft loaded, only changes autosave hasn't saved yet are at risk, and an empty draft is
-  // offered for deletion even when nothing changed. needsExitConfirmation() is protected, hence `as any`.
-  override(ComposerState.prototype, 'needsExitConfirmation' as any, function (this: ComposerState, original: () => boolean) {
-    if (!this.draft) return original();
+  // With a saved draft, only what autosave hasn't saved yet is at risk. Model.save() updates the
+  // draft before the request is sent, so a save in flight still counts; changed() ignores drafts
+  // with no content, so those are left to core.
+  override(ComposerState.prototype, 'hasUnsavedChanges', function (this: ComposerState, original: () => boolean) {
+    return original() && (!this.draft?.exists || !!this.saving || !this.fields?.content() || !!this.changed?.());
+  });
 
-    return this.isVisible() && ((!!this.changed?.() && original()) || isEmptyDraft(this.draft));
+  override(ComposerState.prototype, 'needsExitConfirmation', function (this: ComposerState, original: () => boolean) {
+    return original() || (this.isVisible() && !!this.draft && isEmptyDraft(this.draft));
+  });
+
+  override(ComposerState.prototype, 'exitConfirmationMessage', function (this: ComposerState, original: () => Mithril.Children) {
+    return this.draft?.exists ? app.translator.trans('fof-drafts.forum.composer.exit_alert') : original();
   });
 
   override(ComposerState.prototype, 'confirmExit', function (this: ComposerState, original: () => Promise<boolean>) {
     const draft = this.draft;
 
-    if (!draft || !this['needsExitConfirmation']()) return original();
+    if (!draft?.exists || !this.needsExitConfirmation()) return original();
 
     // close() and load() can both be waiting on the answer; ask once.
     return (this.pendingDraftExit ??= (async () => {
-      const onExit = this['onExit'];
-
-      if (this.changed?.() && onExit?.callback()) {
-        onExit.message = app.translator.trans('fof-drafts.forum.composer.exit_alert') as string;
-
-        if (!(await original())) return false;
-      }
+      if (this.hasUnsavedChanges() && !(await original())) return false;
 
       if (
         isEmptyDraft(draft) &&

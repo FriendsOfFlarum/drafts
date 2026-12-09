@@ -78,6 +78,8 @@ export default class DraftsList extends Component<DraftsListAttrs> {
         // Clear drafts from store
         const drafts = app.store.all<Draft>('drafts');
         drafts.forEach((draft) => app.store.remove(draft));
+        // store.remove() doesn't mark them deleted; the composer's draft is no longer a saved copy.
+        if (app.composer.draft) app.composer.draft.exists = false;
         setDraftCount(0);
         this.attrs.state.hasNextPage = false;
         this.attrs.state.nextOffset = 0;

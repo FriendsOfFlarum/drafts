@@ -10,6 +10,9 @@ export default class DraftsListState {
   cache: any[] = [];
 
   async deleteDraft(draft: Draft) {
+    // Autosave keeps running while the dialog is open, so decide now whether the composer holds anything else.
+    const closeComposer = !!app.composer.body && app.composer.draft?.id() === draft.id() && !app.composer.changed?.();
+
     const confirmed = await app.confirm({
       message: app.translator.trans('fof-drafts.forum.dropdown.alert'),
       confirmText: app.translator.trans('fof-drafts.forum.dropdown.delete_button'),
@@ -25,7 +28,7 @@ export default class DraftsListState {
       // Later drafts each move up a place on the server, so the next page starts one earlier.
       this.nextOffset = Math.max(0, this.nextOffset - 1);
 
-      if (app.composer.body && app.composer.draft && app.composer.draft.id() === draft.id() && !app.composer.changed?.()) {
+      if (closeComposer && !app.composer.changed?.()) {
         app.composer.hide();
       }
 
