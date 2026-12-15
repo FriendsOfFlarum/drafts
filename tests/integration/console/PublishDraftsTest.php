@@ -293,7 +293,7 @@ class PublishDraftsTest extends ConsoleTestCase
     }
 
     #[Test]
-    public function a_kept_discussion_still_holds_its_authors_next_draft_like_the_post_throttle(): void
+    public function a_kept_post_still_holds_its_authors_next_draft(): void
     {
         $this->failOnStarted();
 
@@ -548,7 +548,6 @@ class PublishDraftsTest extends ConsoleTestCase
             ->first();
         $this->assertNotNull($discussion);
 
-        // The draft's own content wins over the declared `extra` key.
         $content = (string) $this->database()->table('posts')->where('id', $discussion->first_post_id)->first()->content;
 
         $this->assertStringContainsString('Test content', $content);

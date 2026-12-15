@@ -171,7 +171,7 @@ describe('undeclared composer attributes kept in extra', () => {
     expect(app.composer.changed!()).toBe(false);
   });
 
-  it('sees a write-only field another extension declares on DraftResource as saved, so autosave does not loop', async () => {
+  it('sees a write-only field as saved once the draft is saved', async () => {
     await openReplyComposer();
 
     app.composer.draft = app.store.pushPayload<any>({
@@ -231,7 +231,7 @@ describe('undeclared composer attributes kept in extra', () => {
     expect(draft.attribute('scheduledFor')).toBe('2030-01-01T00:00:00+00:00');
   });
 
-  it('sees removing the poll as a change in a draft opened while a composer is already mounted', async () => {
+  it('sees removing the poll as a change in a draft opened into a mounted composer', async () => {
     const discussion = app.store.pushPayload<any>({ data: { type: 'discussions', id: '1', attributes: { title: 'A discussion' } } });
     const draft = app.store.pushPayload<any>({
       data: {
