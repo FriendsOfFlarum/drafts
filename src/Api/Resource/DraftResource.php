@@ -131,9 +131,9 @@ class DraftResource extends Resource\AbstractDatabaseResource
     }
 
     /**
-     * 2.x rejects attributes no field declares, so one extension adding a key to
-     * DiscussionComposer::data() breaks draft saving; 1.x kept them in `extra`.
-     * before() is the only hook ahead of that rejection, as fof/byobu does for tags.
+     * The endpoint rejects attributes no field declares, so one extension adding a key to
+     * DiscussionComposer::data() would break draft saving. before() is the only hook ahead
+     * of that rejection.
      *
      * Undeclared siblings beat an explicit `extra`; without one the stored blob is the
      * base, so a partial PATCH cannot wipe it.
@@ -148,7 +148,6 @@ class DraftResource extends Resource\AbstractDatabaseResource
 
         $attributes = $body['data']['attributes'];
 
-        // resolveFields() includes other extensions' fields, so this cannot drift.
         $undeclared = array_diff_key($attributes, $context->fields($this));
 
         if ($undeclared === []) {

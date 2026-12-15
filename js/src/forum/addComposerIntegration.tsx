@@ -192,8 +192,6 @@ export default function () {
         .catch((saveError: any) => {
           console.error('Draft save failed:', saveError);
           console.error('Response:', saveError.response);
-          // .catch() used to come first, so a failed save still flashed success.
-          // afterSave() also clears `saving`, hence the reset here.
           this.saving = false;
           m.redraw();
         });

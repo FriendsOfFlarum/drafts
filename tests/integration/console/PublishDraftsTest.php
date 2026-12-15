@@ -130,7 +130,7 @@ class PublishDraftsTest extends ConsoleTestCase
     {
         $this->prepareDatabase([
             'drafts' => [
-                // Lower id so it is reached first on an unordered full scan.
+                // Same schedule and a lower id, so it is published first.
                 // Relationships are replayed verbatim, so an undeclared one still hard-
                 // fails — unlike `extra`, which is filtered first.
                 $this->discussionDraft([
@@ -403,7 +403,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->assertNotNull($discussion);
 
         // The declared `extra` key still goes through — only undeclared ones are
-        // filtered — but the draft's own content wins over it, as before.
+        // filtered — but the draft's own content wins over it.
         $content = (string) $this->database()->table('posts')->where('id', $discussion->first_post_id)->first()->content;
 
         $this->assertStringContainsString('Test content', $content);
