@@ -79,9 +79,10 @@ export default class DraftsListState {
       // Load composer asynchronously
       await app.composer.load(componentClass, data);
 
-      app.composer.show();
-
+      // Once the composer is mounted, show() renders the body synchronously, and its oncreate records the keys it sends.
       Object.assign(app.composer.fields, data.fields);
+
+      app.composer.show();
 
       return resolve(app.composer);
     });

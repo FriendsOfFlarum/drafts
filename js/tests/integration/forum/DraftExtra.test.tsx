@@ -1,6 +1,7 @@
 import app from 'flarum/forum/app';
 import { jest } from '@jest/globals';
 import addComposerIntegration, { recordComposerKeys } from '../../../src/forum/addComposerIntegration';
+import DraftsListState from '../../../src/forum/states/DraftsListState';
 import { bootForum, flushPromises, openReplyComposer } from '../../helpers';
 
 beforeAll(() => {
@@ -205,6 +206,34 @@ describe('undeclared composer attributes kept in extra', () => {
     await flushPromises();
 
     expect(draft.attribute('scheduledFor')).toBe('2030-01-01T00:00:00+00:00');
+  });
+
+  it('sees removing the poll as a change in a draft opened while a composer is already mounted', async () => {
+    const discussion = app.store.pushPayload<any>({ data: { type: 'discussions', id: '1', attributes: { title: 'A discussion' } } });
+    const draft = app.store.pushPayload<any>({
+      data: {
+        type: 'drafts',
+        id: '1',
+        attributes: { content: 'Body', relationships: { discussion: { data: { type: 'discussions', id: discussion.id() } } }, extra: { poll } },
+      },
+    });
+
+    // A mounted composer renders the body inside show(): its oninit and oncreate hooks run before show() returns.
+    jest.spyOn(app.composer, 'show').mockImplementation(async () => {
+      app.composer.draft = app.composer.body.attrs.draft;
+      recordComposerKeys(app.composer);
+    });
+    // What fof/polls sends: the poll the body holds in the composer's fields.
+    (app.composer as any).data = () => {
+      const fields = app.composer.fields as any;
+      return fields.poll ? { content: fields.content(), poll: fields.poll } : { content: fields.content() };
+    };
+
+    await new DraftsListState().showComposer(draft);
+    app.composer.fields.content('Body');
+    delete (app.composer.fields as any).poll;
+
+    expect(app.composer.changed!()).toBe(true);
   });
 
   it('sees a stored false as unchanged, and its removal as a change that clears it', async () => {
