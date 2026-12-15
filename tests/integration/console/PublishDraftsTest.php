@@ -15,9 +15,9 @@ use Flarum\Discussion\Event\Saving;
 use Flarum\Extend;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\User\Exception\PermissionDeniedException;
+use LogicException;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use PHPUnit\Framework\Attributes\Test;
-use RuntimeException;
 use Tobyz\JsonApiServer\Exception\InternalServerErrorException;
 
 /**
@@ -45,6 +45,10 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->prepareDatabase([
             'users' => [
                 $this->normalUser(),
+                ['id' => 3, 'username' => 'other', 'email' => 'other@machine.local', 'password' => 'unused', 'is_email_confirmed' => 1],
+            ],
+            'group_user' => [
+                ['user_id' => 3, 'group_id' => 3],
             ],
             'group_permission' => [
                 ['group_id' => 3, 'permission' => 'user.scheduleDrafts'],
@@ -205,28 +209,35 @@ class PublishDraftsTest extends ConsoleTestCase
     }
 
     /**
-     * Only API-layer rejections are isolated per draft; an unexpected Throwable is a
-     * defect and must abort so the cron exit code reports it.
+     * Not the author's to fix, so nothing is recorded on the draft; the run still fails so cron reports it.
      */
     #[Test]
-    public function unexpected_exception_aborts_the_run(): void
+    public function unexpected_exception_fails_the_run_after_the_other_drafts(): void
     {
         $this->extend(
-            (new Extend\Event())->listen(Saving::class, function (): never {
-                throw new RuntimeException('boom');
+            (new Extend\Event())->listen(Saving::class, function (Saving $event): void {
+                if ($event->discussion->title === 'Explodes') {
+                    throw new LogicException('boom');
+                }
             })
         );
 
         $this->prepareDatabase([
             'drafts' => [
                 $this->discussionDraft(['id' => 20, 'title' => 'Explodes']),
+                $this->discussionDraft(['id' => 23, 'user_id' => 3, 'title' => 'Another Member']),
             ],
         ]);
 
-        $this->expectException(RuntimeException::class);
-        $this->expectExceptionMessage('boom');
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('The run must fail');
+        } catch (LogicException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
 
-        $this->runCommand(['command' => 'drafts:publish']);
+        $this->assertEmpty($this->database()->table('drafts')->where('id', 20)->value('scheduled_validation_error'));
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
     }
 
     #[Test]
@@ -325,12 +336,6 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->setting('flarum-tags.max_secondary_tags', '3');
 
         $this->prepareDatabase([
-            'users' => [
-                ['id' => 3, 'username' => 'other', 'email' => 'other@machine.local', 'password' => 'unused', 'is_email_confirmed' => 1],
-            ],
-            'group_user' => [
-                ['user_id' => 3, 'group_id' => 3],
-            ],
             'drafts' => [
                 $this->discussionDraft([
                     'id'            => 16,

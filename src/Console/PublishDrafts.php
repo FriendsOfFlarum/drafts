@@ -19,16 +19,15 @@ use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
+use Flarum\Foundation\ErrorHandling\HandledError;
 use Flarum\Foundation\ErrorHandling\Registry;
 use Flarum\Foundation\KnownError;
-use Flarum\Foundation\ValidationException;
 use Flarum\Http\RequestUtil;
 use Flarum\Post\Post;
 use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use FoF\Drafts\Draft;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\ServerRequestFactory;
 use ReflectionClass;
@@ -77,6 +76,7 @@ class PublishDrafts extends AbstractCommand
 
         /** @var array<int, bool> $mustWait */
         $mustWait = [];
+        $failure = null;
 
         foreach ($due as $draft) {
             try {
@@ -173,15 +173,23 @@ class PublishDrafts extends AbstractCommand
                 }
                 $draft->delete();
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
-            } catch (ErrorProvider|KnownError|ModelNotFoundException|ValidationException $e) {
-                // Every way the API layer refuses a draft, including a deleted tag or user it references,
-                // is the author's to fix. A server error or anything else aborts, so cron reports it.
-                if ($e instanceof ErrorProvider && (int) $e->getJsonApiStatus() >= 500) {
-                    throw $e;
+            } catch (Throwable $e) {
+                $handled = $this->errors->handle($e);
+
+                // A server error isn't the author's to fix, so it isn't recorded and the draft is retried next run.
+                // The rest of the run goes ahead; the first one is rethrown at the end so cron reports it.
+                if ($handled->getStatusCode() >= 500) {
+                    $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
+                    $failure ??= $e;
+                    continue;
                 }
 
-                $this->skip($draft, $this->messageForAuthor($e), $this->describeError($e));
+                $this->skip($draft, $this->messageForAuthor($handled), $this->describeError($e));
             }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
         }
 
         $this->info('Done.');
@@ -250,10 +258,8 @@ class PublishDrafts extends AbstractCommand
     /**
      * Validation messages are already written for the author; anything else is named by its HTTP status.
      */
-    protected function messageForAuthor(Throwable $e): string
+    protected function messageForAuthor(HandledError $handled): string
     {
-        $handled = $this->errors->handle($e);
-
         if ($handled->getStatusCode() === 422) {
             $details = array_filter(array_map(fn (array $error) => (string) ($error['detail'] ?? ''), $handled->getDetails()));
 
