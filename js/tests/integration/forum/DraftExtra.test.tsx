@@ -30,6 +30,9 @@ async function openDraftWithPoll(saved: boolean = true) {
   // What a composer extended by fof/polls sends, with the poll attached or removed.
   let withPoll = saved;
   (app.composer as any).data = () => (withPoll ? { content: app.composer.fields.content(), poll } : { content: app.composer.fields.content() });
+  // Stands in for the body's oncreate hook, which records what the opened composer sends;
+  // string-path extends don't attach here (see openReplyComposer).
+  app.composer.changed!();
 
   return {
     draft,
@@ -133,5 +136,48 @@ describe('undeclared composer attributes kept in extra', () => {
     (app.composer as any).data = () => ({ content: app.composer.fields.content(), poll: { ...poll, imageUrl: undefined } });
 
     expect(app.composer.changed!()).toBe(false);
+  });
+
+  it("keeps a stored key the composer never sent, such as a disabled extension's", async () => {
+    await openReplyComposer();
+
+    const draft = app.store.pushPayload<any>({
+      data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: { poll, legacy: 'kept' } } },
+    });
+    app.composer.draft = draft;
+    app.composer.fields.content('Body');
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), poll });
+
+    expect(app.composer.changed!()).toBe(false);
+
+    const request = fakeDraftsApi();
+    app.composer.fields.content('Body edited');
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    expect((request.mock.calls[0][0] as any).body.data.attributes.extra).toEqual({ legacy: 'kept' });
+    expect(draft.extra()).toEqual({ legacy: 'kept', poll });
+  });
+
+  it('compares a field another extension declares on DraftResource at the top level', async () => {
+    await openReplyComposer();
+
+    app.composer.draft = app.store.pushPayload<any>({
+      data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: {}, mood: 'calm' } },
+    });
+    app.composer.fields.content('Body');
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), mood: 'calm' });
+
+    expect(app.composer.changed!()).toBe(false);
+  });
+
+  it('sees false and 0 as values', async () => {
+    await openDraftWithPoll(false);
+
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), flag: false });
+    expect(app.composer.changed!()).toBe(true);
+
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), count: 0 });
+    expect(app.composer.changed!()).toBe(true);
   });
 });
