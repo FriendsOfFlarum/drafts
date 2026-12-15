@@ -14,6 +14,7 @@ namespace FoF\Drafts\Tests\integration\console;
 use Flarum\Discussion\Event\Saving;
 use Flarum\Extend;
 use Flarum\Testing\integration\ConsoleTestCase;
+use Flarum\User\Exception\PermissionDeniedException;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
@@ -147,11 +148,8 @@ class PublishDraftsTest extends ConsoleTestCase
 
         $poisoned = $this->database()->table('drafts')->where('id', 10)->first();
         $this->assertNotNull($poisoned, 'Rejected draft must be kept, not deleted');
-        $this->assertStringContainsString(
-            'bogusRel',
-            (string) $poisoned->scheduled_validation_error,
-            'Rejected draft must carry a readable error'
-        );
+        $this->assertEquals('fof-drafts.console.publish_failed_error', $poisoned->scheduled_validation_error);
+        $this->assertStringContainsString('bogusRel', $output, 'The console line keeps the API detail');
 
         $this->assertNull(
             $this->database()->table('drafts')->where('id', 11)->first(),
@@ -177,10 +175,33 @@ class PublishDraftsTest extends ConsoleTestCase
 
         $error = (string) $this->database()->table('drafts')->where('id', 14)->first()->scheduled_validation_error;
 
-        $this->assertStringContainsString('/data/attributes/title', $error);
+        $this->assertStringContainsString('80', $error);
+        $this->assertStringNotContainsString('/data/attributes', $error);
         // Guards against storing UnprocessableEntityException's print_r() dump.
         $this->assertStringNotContainsString('[detail]', $error);
-        $this->assertStringNotContainsString('Array', $error);
+    }
+
+    #[Test]
+    public function permission_denied_is_recorded_as_a_translated_message(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Saving::class, function (): never {
+                throw new PermissionDeniedException();
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 22, 'title' => 'Refused']),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertEquals(
+            'fof-drafts.console.permission_denied_error',
+            $this->database()->table('drafts')->where('id', 22)->value('scheduled_validation_error')
+        );
     }
 
     /**
@@ -327,9 +348,9 @@ class PublishDraftsTest extends ConsoleTestCase
 
         $this->runCommand(['command' => 'drafts:publish']);
 
-        $this->assertNotEmpty(
-            $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error'),
-            'The draft must wait for its author with the error recorded'
+        $this->assertEquals(
+            'fof-drafts.console.not_found_error',
+            $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error')
         );
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
     }

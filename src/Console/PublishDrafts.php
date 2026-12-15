@@ -19,6 +19,7 @@ use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
+use Flarum\Foundation\ErrorHandling\Registry;
 use Flarum\Foundation\KnownError;
 use Flarum\Foundation\ValidationException;
 use Flarum\Http\RequestUtil;
@@ -38,7 +39,7 @@ use Tobyz\JsonApiServer\Schema\Field\Attribute;
 
 class PublishDrafts extends AbstractCommand
 {
-    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator)
+    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors)
     {
         parent::__construct();
     }
@@ -179,9 +180,7 @@ class PublishDrafts extends AbstractCommand
                     throw $e;
                 }
 
-                $message = $this->describeError($e);
-
-                $this->skip($draft, $message, $message);
+                $this->skip($draft, $this->messageForAuthor($e), $this->describeError($e));
             }
         }
 
@@ -249,7 +248,29 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
-     * UnprocessableEntityException::getMessage() is a print_r() dump.
+     * Validation messages are already written for the author; anything else is named by its HTTP status.
+     */
+    protected function messageForAuthor(Throwable $e): string
+    {
+        $handled = $this->errors->handle($e);
+
+        if ($handled->getStatusCode() === 422) {
+            $details = array_filter(array_map(fn (array $error) => (string) ($error['detail'] ?? ''), $handled->getDetails()));
+
+            if ($details !== []) {
+                return implode("\n", $details);
+            }
+        }
+
+        return $this->translator->trans(match ($handled->getStatusCode()) {
+            403     => 'fof-drafts.console.permission_denied_error',
+            404     => 'fof-drafts.console.not_found_error',
+            default => 'fof-drafts.console.publish_failed_error',
+        });
+    }
+
+    /**
+     * For the console. UnprocessableEntityException::getMessage() is a print_r() dump.
      */
     protected function describeError(Throwable $e): string
     {

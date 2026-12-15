@@ -17,6 +17,9 @@ fof-drafts:
     cannot_reply_error: "Draft skipped: you can no longer reply to this discussion."
     cannot_start_discussion_error: "Draft skipped: you don't have permission to start discussions."
     cannot_schedule_error: "Draft skipped: you no longer have permission to schedule drafts."
+    permission_denied_error: "Draft skipped: you don't have permission to publish it."
+    not_found_error: "Draft skipped: something it refers to, such as a tag, no longer exists."
+    publish_failed_error: "Draft skipped: it could not be published."
   ref:
     schedule_draft: Schedule draft
   forum:
