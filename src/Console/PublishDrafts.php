@@ -12,19 +12,24 @@
 namespace FoF\Drafts\Console;
 
 use Carbon\Carbon;
+use Flarum\Api\Context;
+use Flarum\Api\Endpoint\Endpoint;
 use Flarum\Api\JsonApi;
-use Flarum\Api\Resource\AbstractResource;
 use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
 use Flarum\Foundation\KnownError;
 use Flarum\Foundation\ValidationException;
+use Flarum\Http\RequestUtil;
 use Flarum\Post\Post;
 use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
+use Flarum\User\User;
 use FoF\Drafts\Draft;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Arr;
+use Laminas\Diactoros\ServerRequestFactory;
 use ReflectionClass;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Throwable;
@@ -188,11 +193,12 @@ class PublishDrafts extends AbstractCommand
     /**
      * The draft's own columns win over `extra`.
      *
-     * Keys the resource no longer declares are dropped: a disabled extension would
-     * otherwise leave the draft permanently unpublishable.
+     * Keys the author may not write are dropped: rescheduling leaves `extra` as it is, so a
+     * disabled extension or a lost permission would otherwise fail the draft on every run.
+     * Posts are dated when they're published, so `createdAt` is never replayed.
      *
-     * @param class-string<AbstractResource> $resourceClass
-     * @param array<string, mixed>           $own
+     * @param class-string<DiscussionResource|PostResource> $resourceClass
+     * @param array<string, mixed>                          $own
      *
      * @return array<string, mixed>
      */
@@ -204,26 +210,37 @@ class PublishDrafts extends AbstractCommand
             return $own;
         }
 
-        return array_merge(array_intersect_key($extra, $this->declaredAttributesOf($resourceClass)), $own);
+        unset($extra['createdAt']);
+
+        return array_merge(array_intersect_key($extra, $this->writableAttributesOf($resourceClass, $draft->user)), $own);
     }
 
     /**
-     * Resolved at call time, so other enabled extensions' fields count as declared.
+     * The create endpoint's own writability check, run ahead of it for the draft's author.
      *
-     * @param class-string<AbstractResource> $resourceClass
+     * @param class-string<DiscussionResource|PostResource> $resourceClass
      *
      * @return array<string, true>
      */
-    protected function declaredAttributesOf(string $resourceClass): array
+    protected function writableAttributesOf(string $resourceClass, User $actor): array
     {
-        /** @var AbstractResource $resource */
+        /** @var DiscussionResource|PostResource $resource */
         $resource = $this->api->getResource($resourceClass);
+
+        /** @var Endpoint $create */
+        $create = Arr::first($resource->resolveEndpoints(), fn (Endpoint $endpoint) => $endpoint->name === 'create');
+
+        $context = (new Context($this->api, RequestUtil::withActor(ServerRequestFactory::fromGlobals(), $actor)))
+            ->withCollection($resource)
+            ->withResource($resource)
+            ->withEndpoint($create);
+        $context = $context->withModel($resource->newModel($context));
 
         $names = [];
 
-        foreach ($resource->resolveFields() as $field) {
+        foreach ($context->fields($resource) as $field) {
             // A relationship's name is still unknown at the attributes location.
-            if ($field instanceof Attribute) {
+            if ($field instanceof Attribute && $field->isWritable($context->withField($field))) {
                 $names[$field->name] = true;
             }
         }

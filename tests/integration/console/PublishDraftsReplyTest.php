@@ -132,4 +132,25 @@ class PublishDraftsReplyTest extends ConsoleTestCase
         $this->assertStringContainsString('Draft reply content wins', $contents);
         $this->assertStringNotContainsString('Extra content override', $contents);
     }
+
+    #[Test]
+    public function reply_draft_is_dated_when_published_even_for_an_admin(): void
+    {
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft([
+                    'id'      => 12,
+                    'user_id' => 1,
+                    'content' => 'Admin reply',
+                    'extra'   => json_encode(['createdAt' => '2001-01-01T00:00:00+00:00']),
+                ]),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $post = $this->database()->table('posts')->where('content', 'like', '%Admin reply%')->first();
+        $this->assertNotNull($post, 'Reply draft should publish');
+        $this->assertStringStartsNotWith('2001', (string) $post->created_at);
+    }
 }

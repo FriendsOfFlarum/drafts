@@ -334,6 +334,26 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
     }
 
+    #[Test]
+    public function extra_key_the_author_cannot_write_is_dropped(): void
+    {
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft([
+                    'id'    => 18,
+                    'title' => 'Not mine to hide',
+                    'extra' => json_encode(['isHidden' => true]),
+                ]),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $discussion = $this->database()->table('discussions')->where('title', 'Not mine to hide')->first();
+        $this->assertNotNull($discussion, 'Draft must publish rather than fail on the unwritable key');
+        $this->assertNull($discussion->hidden_at);
+    }
+
     /**
      * A key whose owning extension was since disabled is dropped, not forwarded — it
      * would otherwise leave the draft permanently unpublishable.
