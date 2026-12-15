@@ -18,9 +18,9 @@ use Flarum\Discussion\Discussion;
 use Flarum\Discussion\Event\Saving;
 use Flarum\Extend;
 use Flarum\Testing\integration\ConsoleTestCase;
+use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use Flarum\User\Exception\PermissionDeniedException;
 use LogicException;
-use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use PHPUnit\Framework\Attributes\Test;
 use Tobyz\JsonApiServer\Exception\InternalServerErrorException;
 
