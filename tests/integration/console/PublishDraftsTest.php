@@ -11,6 +11,10 @@
 
 namespace FoF\Drafts\Tests\integration\console;
 
+use Flarum\Api\Context;
+use Flarum\Api\Resource\DiscussionResource;
+use Flarum\Api\Schema;
+use Flarum\Discussion\Discussion;
 use Flarum\Discussion\Event\Saving;
 use Flarum\Extend;
 use Flarum\Testing\integration\ConsoleTestCase;
@@ -33,6 +37,9 @@ class PublishDraftsTest extends ConsoleTestCase
 
     private const PAST = '2020-01-01 00:00:00';
     private const FUTURE = '2099-01-01 00:00:00';
+
+    /** @var list<string> */
+    private static array $replayed = [];
 
     protected function setUp(): void
     {
@@ -380,6 +387,35 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->assertNull($discussion->hidden_at);
     }
 
+    #[Test]
+    public function extra_key_is_replayed_only_for_an_author_who_may_write_it(): void
+    {
+        self::$replayed = [];
+
+        $this->extend(
+            (new Extend\ApiResource(DiscussionResource::class))
+                ->fields(fn () => [
+                    Schema\Str::make('survey')
+                        ->writable(fn ($discussion, Context $context) => $context->getActor()->isAdmin())
+                        ->set(function (Discussion $discussion, string $value): void {
+                            self::$replayed[] = $value;
+                        }),
+                ])
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 24, 'user_id' => 1, 'title' => 'Admin survey', 'extra' => json_encode(['survey' => 'from admin'])]),
+                $this->discussionDraft(['id' => 25, 'title' => 'Member survey', 'extra' => json_encode(['survey' => 'from member'])]),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(['from admin'], self::$replayed);
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Member survey')->first());
+    }
+
     /**
      * A key whose owning extension was since disabled is dropped, not forwarded — it
      * would otherwise leave the draft permanently unpublishable.
@@ -407,8 +443,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ->first();
         $this->assertNotNull($discussion);
 
-        // The declared `extra` key still goes through — only undeclared ones are
-        // filtered — but the draft's own content wins over it.
+        // The draft's own content wins over the declared `extra` key.
         $content = (string) $this->database()->table('posts')->where('id', $discussion->first_post_id)->first()->content;
 
         $this->assertStringContainsString('Test content', $content);
