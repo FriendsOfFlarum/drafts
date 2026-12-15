@@ -17,6 +17,7 @@ use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use PHPUnit\Framework\Attributes\Test;
 use RuntimeException;
+use Tobyz\JsonApiServer\Exception\InternalServerErrorException;
 
 /**
  * The discussion title guard from issue #118, plus the publish loop's per-draft error
@@ -208,6 +209,30 @@ class PublishDraftsTest extends ConsoleTestCase
     }
 
     #[Test]
+    public function server_error_from_the_api_aborts_the_run(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Saving::class, function (): never {
+                throw new InternalServerErrorException('upstream down');
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 21, 'title' => 'Hits a 500']),
+            ],
+        ]);
+
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('A server error must not be recorded on the draft as its author\'s problem');
+        } catch (InternalServerErrorException) {
+        }
+
+        $this->assertEmpty($this->database()->table('drafts')->where('id', 21)->value('scheduled_validation_error'));
+    }
+
+    #[Test]
     public function draft_title_wins_over_extra(): void
     {
         $this->prepareDatabase([
@@ -266,6 +291,47 @@ class PublishDraftsTest extends ConsoleTestCase
                 ->first(),
             'Tags replayed from draft relationships must be attached'
         );
+    }
+
+    #[Test]
+    public function draft_with_a_deleted_tag_does_not_abort_the_batch(): void
+    {
+        $this->extension('flarum-tags');
+
+        $this->setting('flarum-tags.min_primary_tags', '1');
+        $this->setting('flarum-tags.max_primary_tags', '1');
+        $this->setting('flarum-tags.min_secondary_tags', '0');
+        $this->setting('flarum-tags.max_secondary_tags', '3');
+
+        $this->prepareDatabase([
+            'users' => [
+                ['id' => 3, 'username' => 'other', 'email' => 'other@machine.local', 'password' => 'unused', 'is_email_confirmed' => 1],
+            ],
+            'group_user' => [
+                ['user_id' => 3, 'group_id' => 3],
+            ],
+            'drafts' => [
+                $this->discussionDraft([
+                    'id'            => 16,
+                    'title'         => 'Deleted Tag',
+                    'relationships' => json_encode(['tags' => ['data' => [['type' => 'tags', 'id' => '999']]]]),
+                ]),
+                $this->discussionDraft([
+                    'id'            => 17,
+                    'user_id'       => 3,
+                    'title'         => 'Another Member',
+                    'relationships' => json_encode(['tags' => ['data' => [['type' => 'tags', 'id' => '1']]]]),
+                ]),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertNotEmpty(
+            $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error'),
+            'The draft must wait for its author with the error recorded'
+        );
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
     }
 
     /**

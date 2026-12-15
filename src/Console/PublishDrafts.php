@@ -24,6 +24,7 @@ use Flarum\Post\Post;
 use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
 use FoF\Drafts\Draft;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use ReflectionClass;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Throwable;
@@ -166,9 +167,13 @@ class PublishDrafts extends AbstractCommand
                 }
                 $draft->delete();
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
-            } catch (ErrorProvider|KnownError|ValidationException $e) {
-                // Every way the API layer refuses a draft; isolate it and move on.
-                // Anything else is a defect and aborts, so the cron exit code reports it.
+            } catch (ErrorProvider|KnownError|ModelNotFoundException|ValidationException $e) {
+                // Every way the API layer refuses a draft, including a deleted tag or user it references,
+                // is the author's to fix. A server error or anything else aborts, so cron reports it.
+                if ($e instanceof ErrorProvider && (int) $e->getJsonApiStatus() >= 500) {
+                    throw $e;
+                }
+
                 $message = $this->describeError($e);
 
                 $this->skip($draft, $message, $message);
