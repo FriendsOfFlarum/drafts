@@ -10,6 +10,9 @@ import { adjustDraftCount } from './utils/draftCount';
 import fillRelationship from './utils/fillRelationship';
 import type Draft from './models/Draft';
 
+// The composer data keys DraftResource declares; every other key is folded into `extra`.
+const DECLARED_ATTRIBUTES = ['title', 'content'];
+
 export default function () {
   // Add changed() method to ComposerState
   ComposerState.prototype['changed'] = function (this: ComposerState): boolean {
@@ -30,14 +33,16 @@ export default function () {
       return false;
     }
 
-    const getData = (fieldKey: string): string => (fieldKey === 'content' ? this.fields.content() : currentData[fieldKey]) || '';
+    // As the API receives it: keys whose value is undefined don't survive JSON.
+    const getData = (fieldKey: string): any =>
+      JSON.parse(JSON.stringify((fieldKey === 'content' ? this.fields.content() : currentData[fieldKey]) ?? '')) || '';
 
-    // Undeclared keys round-trip through `extra`, so a saved `poll` reads back as
-    // attributes.extra.poll. Comparing only the top level looped autosave forever.
     const draftAttributes: Record<string, any> = draft?.data?.attributes || {};
     const draftExtra: Record<string, any> = draftAttributes.extra || {};
+    // Undeclared keys are stored in `extra` only. Model.save() also pushes them to the top level,
+    // where neither the response nor a failed save's rollback removes them.
     // `|| ''`: absent and empty must compare equal, or every such pair reads changed.
-    const getDraftData = (fieldKey: string): string => (fieldKey in draftExtra ? draftExtra[fieldKey] : draftAttributes[fieldKey]) || '';
+    const getDraftData = (fieldKey: string): any => (DECLARED_ATTRIBUTES.includes(fieldKey) ? draftAttributes[fieldKey] : draftExtra[fieldKey]) || '';
 
     for (const field of fields) {
       const fieldValue = getData(field);

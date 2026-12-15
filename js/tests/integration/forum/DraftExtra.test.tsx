@@ -17,22 +17,25 @@ afterEach(() => {
 const poll = { question: 'Best colour?', options: ['Red', 'Blue'] };
 
 // A saved draft whose poll came back folded into `extra`, as the API returns it.
-async function openDraftWithPoll() {
+async function openDraftWithPoll(saved: boolean = true) {
   await openReplyComposer();
 
   const draft = app.store.pushPayload<any>({
-    data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: { poll } } },
+    data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: saved ? { poll } : {} } },
   });
 
   app.composer.draft = draft;
   app.composer.fields.content('Body');
 
   // What a composer extended by fof/polls sends, with the poll attached or removed.
-  let withPoll = true;
+  let withPoll = saved;
   (app.composer as any).data = () => (withPoll ? { content: app.composer.fields.content(), poll } : { content: app.composer.fields.content() });
 
   return {
     draft,
+    addPoll: () => {
+      withPoll = true;
+    },
     removePoll: () => {
       withPoll = false;
     },
@@ -93,6 +96,42 @@ describe('undeclared composer attributes kept in extra', () => {
     expect(sent).toMatchObject({ extra: {}, poll });
 
     expect(draft.extra()).toEqual({ poll });
+    expect(app.composer.changed!()).toBe(false);
+  });
+
+  it('sees re-adding a poll that was saved and then removed as a change', async () => {
+    const { addPoll, removePoll } = await openDraftWithPoll();
+    fakeDraftsApi();
+
+    app.composer.fields.content('Body edited');
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    removePoll();
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    addPoll();
+
+    expect(app.composer.changed!()).toBe(true);
+  });
+
+  it('still sees a poll added before a failed save as a change', async () => {
+    const { addPoll } = await openDraftWithPoll(false);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(app, 'request').mockImplementation((() => Promise.reject(new Error('offline'))) as any);
+
+    addPoll();
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    expect(app.composer.changed!()).toBe(true);
+  });
+
+  it('ignores keys whose value is undefined, as they never reach the server', async () => {
+    await openDraftWithPoll();
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), poll: { ...poll, imageUrl: undefined } });
+
     expect(app.composer.changed!()).toBe(false);
   });
 });
