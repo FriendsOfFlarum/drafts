@@ -42,7 +42,7 @@ async function openDraftWithPoll(saved: boolean = true) {
   };
 }
 
-// The API folds undeclared attributes over an explicit `extra`, the way DraftResource does.
+// Mirrors DraftResource's fold of undeclared attributes over an explicit `extra`; DraftExtraAttributesTest covers the real one.
 function fakeDraftsApi() {
   return jest.spyOn(app, 'request').mockImplementation(((options: any) => {
     const { extra, content, relationships, ...undeclared } = options.body.data.attributes;
