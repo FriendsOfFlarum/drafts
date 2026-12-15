@@ -16,6 +16,7 @@ use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Schema;
 use Flarum\Discussion\Discussion;
 use Flarum\Discussion\Event\Saving;
+use Flarum\Discussion\Event\Started;
 use Flarum\Extend;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
@@ -245,6 +246,35 @@ class PublishDraftsTest extends ConsoleTestCase
 
         $this->assertEmpty($this->database()->table('drafts')->where('id', 20)->value('scheduled_validation_error'));
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
+    }
+
+    #[Test]
+    public function failure_after_the_discussion_is_saved_rolls_it_back(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Started::class, function (Started $event): void {
+                if ($event->discussion->title === 'Started badly') {
+                    throw new LogicException('listener down');
+                }
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 26, 'title' => 'Started badly', 'content' => 'Never live']),
+            ],
+        ]);
+
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('The run must fail');
+        } catch (LogicException $e) {
+            $this->assertSame('listener down', $e->getMessage());
+        }
+
+        $this->assertNull($this->database()->table('discussions')->where('title', 'Started badly')->first());
+        $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Never live%')->count());
+        $this->assertSame('', $this->database()->table('drafts')->where('id', 26)->value('scheduled_validation_error'));
     }
 
     #[Test]

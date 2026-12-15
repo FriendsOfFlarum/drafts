@@ -12,6 +12,7 @@
 namespace FoF\Drafts\Tests\integration\console;
 
 use Flarum\Extend;
+use Flarum\Foundation\ValidationException;
 use Flarum\Post\Event\Posted;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
@@ -188,11 +189,33 @@ class PublishDraftsReplyTest extends ConsoleTestCase
         }
 
         $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Explodes%')->count());
+        $this->assertNotNull($this->database()->table('drafts')->where('id', 13)->first(), 'The draft stays due');
         $this->assertSame('', $this->database()->table('drafts')->where('id', 13)->value('scheduled_validation_error'));
         $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Another author%')->first());
-        $this->assertNotNull(
-            $this->database()->table('drafts')->where('id', 15)->first(),
-            'The author\'s next draft waits for the next run'
+        // Held by $mustWait after its author's server error, not by the throttle: members may post without it here.
+        $this->assertNotNull($this->database()->table('drafts')->where('id', 15)->first());
+    }
+
+    #[Test]
+    public function rejection_after_the_reply_is_saved_rolls_it_back_and_is_recorded(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
+                if (str_contains((string) $event->post->content, 'Rejected late')) {
+                    throw new ValidationException(['content' => 'Not allowed after all.']);
+                }
+            })
         );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft(['id' => 16, 'content' => 'Rejected late']),
+            ],
+        ]);
+
+        $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Rejected late%')->count());
+        $this->assertSame('Not allowed after all.', $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error'));
     }
 }
