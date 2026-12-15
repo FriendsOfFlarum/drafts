@@ -171,6 +171,29 @@ describe('undeclared composer attributes kept in extra', () => {
     expect(app.composer.changed!()).toBe(false);
   });
 
+  it('sees a write-only field another extension declares on DraftResource as saved, so autosave does not loop', async () => {
+    await openReplyComposer();
+
+    app.composer.draft = app.store.pushPayload<any>({
+      data: { type: 'drafts', id: '1', attributes: { content: 'Body', relationships: {}, extra: {} } },
+    });
+    app.composer.fields.content('Body');
+    (app.composer as any).data = () => ({ content: app.composer.fields.content(), note: 'For the moderators' });
+    // Declared, so not folded into `extra`, and never serialized.
+    jest.spyOn(app, 'request').mockImplementation(((options: any) => {
+      const { note, ...attributes } = options.body.data.attributes;
+
+      return Promise.resolve({ data: { type: 'drafts', id: '1', attributes: { ...attributes, relationships: {} } } });
+    }) as any);
+
+    expect(app.composer.changed!()).toBe(true);
+
+    app.composer.saveDraft!();
+    await flushPromises();
+
+    expect(app.composer.changed!()).toBe(false);
+  });
+
   it('sees false and 0 as values', async () => {
     await openDraftWithPoll(false);
 

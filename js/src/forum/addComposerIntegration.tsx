@@ -23,9 +23,9 @@ export function recordComposerKeys(composer: ComposerState): void {
 
 // Model.save() merges what it sends into the draft, and neither the response nor a failed save's rollback
 // removes the undeclared keys the server keeps in `extra` instead. Left there, they compare as stale values.
-const dropStaleKeys = (draft: Draft, sent: Record<string, any>, kept: Record<string, any>): void => {
+const dropKeys = (draft: Draft, sent: Record<string, any>, stale: (key: string) => boolean): void => {
   Object.keys(sent)
-    .filter((key) => !(key in kept))
+    .filter(stale)
     .forEach((key) => delete draft.data.attributes?.[key]);
 };
 
@@ -203,13 +203,15 @@ export default function () {
       draft
         .save(updatePayload)
         .then((savedDraft: any) => {
-          dropStaleKeys(draft, updatePayload, savedDraft.payload.data.attributes);
+          // A declared field the response leaves out, such as a write-only one, keeps the value sent.
+          const stored = savedDraft.payload.data.attributes.extra || {};
+          dropKeys(draft, updatePayload, (key) => key in stored);
           afterSave();
         })
         .catch((saveError: any) => {
           console.error('Draft save failed:', saveError);
           console.error('Response:', saveError.response);
-          dropStaleKeys(draft, updatePayload, attributesBefore);
+          dropKeys(draft, updatePayload, (key) => !(key in attributesBefore));
           this.saving = false;
           m.redraw();
         });
