@@ -86,9 +86,11 @@ class PublishDrafts extends AbstractCommand
                     continue;
                 }
 
-                // Checked before the per-draft lookups, so an author's backlog costs one draft's checks per run.
+                // Set once an author has just posted, or a draft of theirs hit a server error, which a failing
+                // listener would repeat on their next one. Checked before the per-draft lookups, so an author's
+                // backlog costs one draft's checks per run.
                 if ($mustWait[$draft->user_id] ?? false) {
-                    $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
+                    $this->info("Draft {$draft->id} left for the next run, after its author's previous draft.");
                     continue;
                 }
 
@@ -188,8 +190,6 @@ class PublishDrafts extends AbstractCommand
                 if ($handled->getStatusCode() >= 500) {
                     $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
                     $failure ??= $e;
-                    // What listeners did outside the database before the failure isn't rolled back, so the
-                    // author's next draft waits for the next run.
                     $mustWait[$draft->user_id] = true;
                     continue;
                 }
@@ -208,8 +208,9 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
-     * Core saves a post before it dispatches Posted, so a listener that throws would otherwise leave
-     * it live while the draft stays due, and every run would post it again.
+     * Core dispatches Posted and Started after it has saved, outside its own transaction for a discussion,
+     * so a listener that throws would otherwise leave the post live while the draft stays due, and every
+     * run would post it again.
      *
      * @template T
      *
