@@ -159,11 +159,10 @@ class PublishDraftsReplyTest extends ConsoleTestCase
     }
 
     /**
-     * Core saves the reply before it dispatches Posted, so a listener that throws must not leave it live
-     * while the draft stays due: the next run would post it again.
+     * Posted is dispatched once the reply is saved. A reply posted by hand stays too.
      */
     #[Test]
-    public function failure_after_the_reply_is_saved_rolls_it_back(): void
+    public function failure_after_the_reply_is_saved_keeps_it(): void
     {
         $this->extend(
             (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
@@ -175,7 +174,7 @@ class PublishDraftsReplyTest extends ConsoleTestCase
 
         $this->prepareDatabase([
             'drafts' => [
-                $this->replyDraft(['id' => 13, 'content' => 'Explodes']),
+                $this->replyDraft(['id' => 13, 'content' => 'Explodes', 'ip_address' => '10.0.0.7']),
                 $this->replyDraft(['id' => 14, 'user_id' => 1, 'content' => 'Another author']),
                 $this->replyDraft(['id' => 15, 'content' => 'Same author, later']),
             ],
@@ -188,16 +187,16 @@ class PublishDraftsReplyTest extends ConsoleTestCase
             $this->assertSame('listener down', $e->getMessage());
         }
 
-        $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Explodes%')->count());
-        $this->assertNotNull($this->database()->table('drafts')->where('id', 13)->first(), 'The draft stays due');
-        $this->assertSame('', $this->database()->table('drafts')->where('id', 13)->value('scheduled_validation_error'));
+        $posts = $this->database()->table('posts')->where('content', 'like', '%Explodes%')->get();
+        $this->assertCount(1, $posts);
+        $this->assertSame('10.0.0.7', $posts[0]->ip_address);
+        $this->assertNull($this->database()->table('drafts')->where('id', 13)->first());
         $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Another author%')->first());
-        // Held by $mustWait after its author's server error, not by the throttle: members may post without it here.
-        $this->assertNotNull($this->database()->table('drafts')->where('id', 15)->first());
+        $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Same author, later%')->first());
     }
 
     #[Test]
-    public function rejection_after_the_reply_is_saved_rolls_it_back_and_is_recorded(): void
+    public function rejection_after_the_reply_is_saved_keeps_it_and_is_reported(): void
     {
         $this->extend(
             (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
@@ -209,13 +208,19 @@ class PublishDraftsReplyTest extends ConsoleTestCase
 
         $this->prepareDatabase([
             'drafts' => [
-                $this->replyDraft(['id' => 16, 'content' => 'Rejected late']),
+                $this->replyDraft(['id' => 16, 'content' => 'Rejected late', 'ip_address' => '10.0.0.7']),
+                $this->replyDraft(['id' => 17, 'content' => 'Same author, later']),
             ],
         ]);
 
-        $this->runCommand(['command' => 'drafts:publish']);
+        $output = $this->runCommand(['command' => 'drafts:publish']);
 
-        $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Rejected late%')->count());
-        $this->assertSame('Not allowed after all.', $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error'));
+        $posts = $this->database()->table('posts')->where('content', 'like', '%Rejected late%')->get();
+        $this->assertCount(1, $posts);
+        $this->assertSame('10.0.0.7', $posts[0]->ip_address);
+        $this->assertNull($this->database()->table('drafts')->where('id', 16)->first());
+        $this->assertStringContainsString('Not allowed after all.', $output);
+        $this->assertStringContainsString('Done.', $output);
+        $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Same author, later%')->first());
     }
 }

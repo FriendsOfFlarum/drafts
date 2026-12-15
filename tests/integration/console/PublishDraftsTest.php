@@ -18,6 +18,7 @@ use Flarum\Discussion\Discussion;
 use Flarum\Discussion\Event\Saving;
 use Flarum\Discussion\Event\Started;
 use Flarum\Extend;
+use Flarum\Post\Event\Posted;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
 use Flarum\User\Exception\PermissionDeniedException;
@@ -248,8 +249,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
     }
 
-    #[Test]
-    public function failure_after_the_discussion_is_saved_rolls_it_back(): void
+    private function failOnStarted(): void
     {
         $this->extend(
             (new Extend\Event())->listen(Started::class, function (Started $event): void {
@@ -258,10 +258,23 @@ class PublishDraftsTest extends ConsoleTestCase
                 }
             })
         );
+    }
+
+    /**
+     * Core dispatches Started after its transaction around the discussion and first post has committed.
+     */
+    #[Test]
+    public function failure_after_the_discussion_is_saved_keeps_it(): void
+    {
+        $this->failOnStarted();
 
         $this->prepareDatabase([
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'postWithoutThrottle'],
+            ],
             'drafts' => [
-                $this->discussionDraft(['id' => 26, 'title' => 'Started badly', 'content' => 'Never live']),
+                $this->discussionDraft(['id' => 26, 'title' => 'Started badly', 'ip_address' => '10.0.0.7']),
+                $this->discussionDraft(['id' => 27, 'title' => 'Same author, later']),
             ],
         ]);
 
@@ -272,9 +285,71 @@ class PublishDraftsTest extends ConsoleTestCase
             $this->assertSame('listener down', $e->getMessage());
         }
 
-        $this->assertNull($this->database()->table('discussions')->where('title', 'Started badly')->first());
+        $discussions = $this->database()->table('discussions')->where('title', 'Started badly')->get();
+        $this->assertCount(1, $discussions);
+        $this->assertSame('10.0.0.7', $this->database()->table('posts')->where('id', $discussions[0]->first_post_id)->value('ip_address'));
+        $this->assertNull($this->database()->table('drafts')->where('id', 26)->first());
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Same author, later')->first());
+    }
+
+    #[Test]
+    public function a_kept_discussion_still_holds_its_authors_next_draft_like_the_post_throttle(): void
+    {
+        $this->failOnStarted();
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 26, 'title' => 'Started badly']),
+                $this->discussionDraft(['id' => 27, 'title' => 'Same author, later']),
+            ],
+        ]);
+
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('The run must fail');
+        } catch (LogicException) {
+        }
+
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Started badly')->first());
+        $this->assertNotNull($this->database()->table('drafts')->where('id', 27)->first());
+        $this->assertNull($this->database()->table('discussions')->where('title', 'Same author, later')->first());
+    }
+
+    /**
+     * The first post's Posted is dispatched inside core's transaction, so its failure saves nothing.
+     */
+    #[Test]
+    public function failure_before_the_discussion_is_saved_leaves_the_draft_due(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
+                if (str_contains((string) $event->post->content, 'Never live')) {
+                    throw new LogicException('listener down');
+                }
+            })
+        );
+
+        $this->prepareDatabase([
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'postWithoutThrottle'],
+            ],
+            'drafts' => [
+                $this->discussionDraft(['id' => 26, 'title' => 'Rolled back', 'content' => 'Never live']),
+                $this->discussionDraft(['id' => 27, 'title' => 'Same author, later']),
+            ],
+        ]);
+
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('The run must fail');
+        } catch (LogicException $e) {
+            $this->assertSame('listener down', $e->getMessage());
+        }
+
+        $this->assertNull($this->database()->table('discussions')->where('title', 'Rolled back')->first());
         $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Never live%')->count());
         $this->assertSame('', $this->database()->table('drafts')->where('id', 26)->value('scheduled_validation_error'));
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Same author, later')->first());
     }
 
     #[Test]

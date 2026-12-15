@@ -24,11 +24,13 @@ use Flarum\Foundation\ErrorHandling\HandledError;
 use Flarum\Foundation\ErrorHandling\Registry;
 use Flarum\Foundation\KnownError;
 use Flarum\Http\RequestUtil;
+use Flarum\Post\Event\Saving;
 use Flarum\Post\Post;
 use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use FoF\Drafts\Draft;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\ServerRequestFactory;
 use ReflectionClass;
@@ -39,7 +41,11 @@ use Tobyz\JsonApiServer\Schema\Field\Attribute;
 
 class PublishDrafts extends AbstractCommand
 {
-    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors)
+    protected ?User $author = null;
+
+    protected ?Post $post = null;
+
+    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors, protected Dispatcher $events)
     {
         parent::__construct();
     }
@@ -75,6 +81,13 @@ class PublishDrafts extends AbstractCommand
             ->orderBy('id')
             ->get();
 
+        // Matched by the actor instance a draft is published as, which core passes on to a discussion's first post.
+        $this->events->listen(Saving::class, function (Saving $event): void {
+            if ($event->actor === $this->author && !$event->post->exists) {
+                $this->post ??= $event->post;
+            }
+        });
+
         /** @var array<int, bool> $mustWait */
         $mustWait = [];
         $failure = null;
@@ -86,11 +99,9 @@ class PublishDrafts extends AbstractCommand
                     continue;
                 }
 
-                // Set once an author has just posted, or a draft of theirs hit a server error, which a failing
-                // listener would repeat on their next one. Checked before the per-draft lookups, so an author's
-                // backlog costs one draft's checks per run.
+                // Checked before the per-draft lookups, so an author's backlog costs one draft's checks per run.
                 if ($mustWait[$draft->user_id] ?? false) {
-                    $this->info("Draft {$draft->id} left for the next run, after its author's previous draft.");
+                    $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
                     continue;
                 }
 
@@ -115,29 +126,24 @@ class PublishDrafts extends AbstractCommand
 
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
-                    $this->publishing($draft, function () use ($draft, $discussionId) {
-                        $post = $this->api->forResource(PostResource::class)
-                            ->forEndpoint('create')
-                            ->process([
-                                'data' => [
-                                    'type'       => 'posts',
-                                    'attributes' => $this->attributesFor($draft, PostResource::class, [
-                                        'content' => $draft->content,
-                                    ]),
-                                    'relationships' => [
-                                        'discussion' => [
-                                            'data' => [
-                                                'type' => 'discussions',
-                                                'id'   => (string) $discussionId,
-                                            ],
+                    $error = $this->publish($draft, fn () => $this->api->forResource(PostResource::class)
+                        ->forEndpoint('create')
+                        ->process([
+                            'data' => [
+                                'type'       => 'posts',
+                                'attributes' => $this->attributesFor($draft, PostResource::class, [
+                                    'content' => $draft->content,
+                                ]),
+                                'relationships' => [
+                                    'discussion' => [
+                                        'data' => [
+                                            'type' => 'discussions',
+                                            'id'   => (string) $discussionId,
                                         ],
                                     ],
                                 ],
-                            ], [], ['actor' => $draft->user]);
-
-                        $post->ip_address = $draft->ip_address;
-                        $post->save();
-                    });
+                            ],
+                        ], [], ['actor' => $draft->user]));
                 } else {
                     if (empty(trim((string) $draft->title))) {
                         $this->skip($draft, $this->translator->trans('fof-drafts.console.no_title_error'), 'discussion title is missing');
@@ -161,27 +167,29 @@ class PublishDrafts extends AbstractCommand
                         'content' => $draft->content,
                     ]);
 
-                    $discussion = $this->publishing($draft, function () use ($draft, $attributes, $relationships) {
-                        $discussion = $this->api->forResource(DiscussionResource::class)
-                            ->forEndpoint('create')
-                            ->process([
-                                'data' => [
-                                    'type'          => 'discussions',
-                                    'attributes'    => $attributes,
-                                    'relationships' => $relationships,
-                                ],
-                            ], [], ['actor' => $draft->user]);
+                    $error = $this->publish($draft, fn () => $this->api->forResource(DiscussionResource::class)
+                        ->forEndpoint('create')
+                        ->process([
+                            'data' => [
+                                'type'          => 'discussions',
+                                'attributes'    => $attributes,
+                                'relationships' => $relationships,
+                            ],
+                        ], [], ['actor' => $draft->user])
+                        ->firstPost);
 
-                        $discussion->firstPost->ip_address = $draft->ip_address;
-                        $discussion->firstPost->save();
-
-                        return $discussion;
-                    });
-
-                    $this->info("Published draft discussion: $discussion->id");
+                    $this->info("Published draft discussion: {$this->post->discussion_id}");
                 }
 
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
+
+                if ($error !== null) {
+                    $this->error("Draft {$draft->id} published, then failed: {$this->describeError($error)}");
+
+                    if ($this->errors->handle($error)->getStatusCode() >= 500) {
+                        $failure ??= $error;
+                    }
+                }
             } catch (Throwable $e) {
                 $handled = $this->errors->handle($e);
 
@@ -190,7 +198,6 @@ class PublishDrafts extends AbstractCommand
                 if ($handled->getStatusCode() >= 500) {
                     $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
                     $failure ??= $e;
-                    $mustWait[$draft->user_id] = true;
                     continue;
                 }
 
@@ -208,25 +215,40 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
-     * Core dispatches Posted and Started after it has saved, outside its own transaction for a discussion,
-     * so a listener that throws would otherwise leave the post live while the draft stays due, and every
-     * run would post it again.
+     * A post saved before something failed stays, as it does when posted by hand: the draft is deleted and
+     * the failure returned. Otherwise the failure is thrown and the draft is left as it is.
      *
-     * @template T
-     *
-     * @param Closure(): T $publish
-     *
-     * @return T
+     * @param Closure(): Post $create
      */
-    protected function publishing(Draft $draft, Closure $publish): mixed
+    protected function publish(Draft $draft, Closure $create): ?Throwable
     {
-        return $draft->getConnection()->transaction(function () use ($draft, $publish) {
-            $published = $publish();
+        $this->author = $draft->user;
+        $this->post = null;
+        $error = null;
 
-            $draft->delete();
+        try {
+            $post = $create();
+        } catch (Throwable $error) {
+            /** @var Post|null $post set by the Saving listener while $create() ran */
+            $post = $this->post;
 
-            return $published;
-        });
+            // A failure inside core's transaction around a discussion rolls its first post back; the model still reads as saved.
+            if (!$post?->exists || !Post::whereKey($post->getKey())->exists()) {
+                throw $error;
+            }
+        } finally {
+            $this->author = null;
+        }
+
+        $this->post = $post;
+
+        // First, so a failure below can't leave the draft due to be posted again.
+        $draft->delete();
+
+        $post->ip_address = $draft->ip_address;
+        $post->save();
+
+        return $error;
     }
 
     /**
