@@ -233,7 +233,7 @@ class PublishDrafts extends AbstractCommand
             $post = $this->post;
 
             // A failure inside core's transaction around a discussion rolls its first post back; the model still reads as saved.
-            if (!$post?->exists || !Post::whereKey($post->getKey())->exists()) {
+            if (!$post?->exists || !Post::whereKey($post->getKey())->useWritePdo()->exists()) {
                 throw $error;
             }
         } finally {
