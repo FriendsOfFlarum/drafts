@@ -12,6 +12,7 @@
 namespace FoF\Drafts\Console;
 
 use Carbon\Carbon;
+use Closure;
 use Flarum\Api\Context;
 use Flarum\Api\Endpoint\Endpoint;
 use Flarum\Api\JsonApi;
@@ -112,27 +113,29 @@ class PublishDrafts extends AbstractCommand
 
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
-                    $post = $this->api->forResource(PostResource::class)
-                        ->forEndpoint('create')
-                        ->process([
-                            'data' => [
-                                'type'       => 'posts',
-                                'attributes' => $this->attributesFor($draft, PostResource::class, [
-                                    'content' => $draft->content,
-                                ]),
-                                'relationships' => [
-                                    'discussion' => [
-                                        'data' => [
-                                            'type' => 'discussions',
-                                            'id'   => (string) $discussionId,
+                    $this->publishing($draft, function () use ($draft, $discussionId) {
+                        $post = $this->api->forResource(PostResource::class)
+                            ->forEndpoint('create')
+                            ->process([
+                                'data' => [
+                                    'type'       => 'posts',
+                                    'attributes' => $this->attributesFor($draft, PostResource::class, [
+                                        'content' => $draft->content,
+                                    ]),
+                                    'relationships' => [
+                                        'discussion' => [
+                                            'data' => [
+                                                'type' => 'discussions',
+                                                'id'   => (string) $discussionId,
+                                            ],
                                         ],
                                     ],
                                 ],
-                            ],
-                        ], [], ['actor' => $draft->user]);
+                            ], [], ['actor' => $draft->user]);
 
-                    $post->ip_address = $draft->ip_address;
-                    $post->save();
+                        $post->ip_address = $draft->ip_address;
+                        $post->save();
+                    });
                 } else {
                     if (empty(trim((string) $draft->title))) {
                         $this->skip($draft, $this->translator->trans('fof-drafts.console.no_title_error'), 'discussion title is missing');
@@ -156,22 +159,26 @@ class PublishDrafts extends AbstractCommand
                         'content' => $draft->content,
                     ]);
 
-                    $discussion = $this->api->forResource(DiscussionResource::class)
-                        ->forEndpoint('create')
-                        ->process([
-                            'data' => [
-                                'type'          => 'discussions',
-                                'attributes'    => $attributes,
-                                'relationships' => $relationships,
-                            ],
-                        ], [], ['actor' => $draft->user]);
+                    $discussion = $this->publishing($draft, function () use ($draft, $attributes, $relationships) {
+                        $discussion = $this->api->forResource(DiscussionResource::class)
+                            ->forEndpoint('create')
+                            ->process([
+                                'data' => [
+                                    'type'          => 'discussions',
+                                    'attributes'    => $attributes,
+                                    'relationships' => $relationships,
+                                ],
+                            ], [], ['actor' => $draft->user]);
 
-                    $discussion->firstPost->ip_address = $draft->ip_address;
-                    $discussion->firstPost->save();
+                        $discussion->firstPost->ip_address = $draft->ip_address;
+                        $discussion->firstPost->save();
+
+                        return $discussion;
+                    });
 
                     $this->info("Published draft discussion: $discussion->id");
                 }
-                $draft->delete();
+
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
             } catch (Throwable $e) {
                 $handled = $this->errors->handle($e);
@@ -181,6 +188,9 @@ class PublishDrafts extends AbstractCommand
                 if ($handled->getStatusCode() >= 500) {
                     $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
                     $failure ??= $e;
+                    // What listeners did outside the database before the failure isn't rolled back, so the
+                    // author's next draft waits for the next run.
+                    $mustWait[$draft->user_id] = true;
                     continue;
                 }
 
@@ -195,6 +205,27 @@ class PublishDrafts extends AbstractCommand
         $this->info('Done.');
 
         return AbstractCommand::SUCCESS;
+    }
+
+    /**
+     * Core saves a post before it dispatches Posted, so a listener that throws would otherwise leave
+     * it live while the draft stays due, and every run would post it again.
+     *
+     * @template T
+     *
+     * @param Closure(): T $publish
+     *
+     * @return T
+     */
+    protected function publishing(Draft $draft, Closure $publish): mixed
+    {
+        return $draft->getConnection()->transaction(function () use ($draft, $publish) {
+            $published = $publish();
+
+            $draft->delete();
+
+            return $published;
+        });
     }
 
     /**

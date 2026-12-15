@@ -11,8 +11,11 @@
 
 namespace FoF\Drafts\Tests\integration\console;
 
+use Flarum\Extend;
+use Flarum\Post\Event\Posted;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
+use LogicException;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
@@ -152,5 +155,44 @@ class PublishDraftsReplyTest extends ConsoleTestCase
         $post = $this->database()->table('posts')->where('content', 'like', '%Admin reply%')->first();
         $this->assertNotNull($post, 'Reply draft should publish');
         $this->assertStringStartsNotWith('2001', (string) $post->created_at);
+    }
+
+    /**
+     * Core saves the reply before it dispatches Posted, so a listener that throws must not leave it live
+     * while the draft stays due: the next run would post it again.
+     */
+    #[Test]
+    public function failure_after_the_reply_is_saved_rolls_it_back(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
+                if (str_contains((string) $event->post->content, 'Explodes')) {
+                    throw new LogicException('listener down');
+                }
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft(['id' => 13, 'content' => 'Explodes']),
+                $this->replyDraft(['id' => 14, 'user_id' => 1, 'content' => 'Another author']),
+                $this->replyDraft(['id' => 15, 'content' => 'Same author, later']),
+            ],
+        ]);
+
+        try {
+            $this->runCommand(['command' => 'drafts:publish']);
+            $this->fail('The run must fail');
+        } catch (LogicException $e) {
+            $this->assertSame('listener down', $e->getMessage());
+        }
+
+        $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Explodes%')->count());
+        $this->assertSame('', $this->database()->table('drafts')->where('id', 13)->value('scheduled_validation_error'));
+        $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Another author%')->first());
+        $this->assertNotNull(
+            $this->database()->table('drafts')->where('id', 15)->first(),
+            'The author\'s next draft waits for the next run'
+        );
     }
 }
