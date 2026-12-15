@@ -56,7 +56,7 @@ describe('DraftsList pagination', () => {
 
   it('does not skip a draft when loading the next page after deleting one', async () => {
     fakeDraftsApi(45);
-    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    jest.spyOn(app, 'confirm').mockResolvedValue(true);
     const state = new DraftsListState();
     const list = mq(DraftsList, { state });
 
@@ -76,7 +76,7 @@ describe('DraftsList pagination', () => {
 
   it('does not look for older drafts after all drafts are deleted', async () => {
     const api = fakeDraftsApi(45);
-    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    jest.spyOn(app, 'confirm').mockResolvedValue(true);
     const state = new DraftsListState();
     const list = mq(DraftsList, { state });
 

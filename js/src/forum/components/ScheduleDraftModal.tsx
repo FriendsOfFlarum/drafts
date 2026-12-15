@@ -6,9 +6,6 @@ import FormModal, { IFormModalAttrs } from 'flarum/common/components/FormModal';
 import LoadingIndicator from 'flarum/common/components/LoadingIndicator';
 import type Draft from '../models/Draft';
 
-const CurrentDate = dayjs().format('YYYY-MM-DD');
-const CurrentTime = dayjs().format('HH:mm');
-
 interface ScheduleDraftModalAttrs extends IFormModalAttrs {
   draft: Draft;
 }
@@ -23,8 +20,11 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
   oninit(vnode: any) {
     super.oninit(vnode);
 
-    this.date = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()).format('YYYY-MM-DD') : CurrentDate;
-    this.time = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()).format('HH:mm') : CurrentTime;
+    // The server refuses a time in the past, which a skipped draft's schedule usually is.
+    const scheduled = this.isScheduled() ? dayjs(this.attrs.draft.scheduledFor()) : null;
+    const initial = scheduled?.isAfter(dayjs()) ? scheduled : dayjs();
+    this.date = initial.format('YYYY-MM-DD');
+    this.time = initial.format('HH:mm');
 
     this.previewFormatString = app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview_formatter')[0] as string;
   }
@@ -43,7 +43,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     }
 
     return [
-      this.attrs.draft.scheduledFor() ? (
+      this.attrs.draft.scheduledFor() && !this.attrs.draft.scheduledValidationError() ? (
         <div className="Modal-alert">
           <Alert type="success" dismissible={false}>
             {app.translator.trans('fof-drafts.forum.schedule_draft_modal.scheduled_text', {
@@ -59,7 +59,8 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
           <Alert type="error" dismissible={false}>
             {app.translator.trans('fof-drafts.forum.schedule_draft_modal.scheduled_error', {
               error: this.attrs.draft.scheduledValidationError(),
-            })}
+            })}{' '}
+            {app.translator.trans('fof-drafts.forum.schedule_draft_modal.reschedule_hint')}
           </Alert>
         </div>
       ) : (
@@ -85,7 +86,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
               name="scheduledForDate"
               className="FormControl"
               type="date"
-              min={CurrentDate}
+              min={dayjs().format('YYYY-MM-DD')}
               value={this.date}
               onchange={(dateEvent: Event) => (this.date = (dateEvent.target as HTMLInputElement).value)}
             />
@@ -98,11 +99,13 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
             />
           </div>
           {}
-          <div class="Form-group ScheduleDraftModal-datePreview">
-            {app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview', {
-              datetime: this.formattedDateTime(),
-            })}
-          </div>
+          {(this.changed() || !this.attrs.draft.scheduledValidationError()) && (
+            <div class="Form-group ScheduleDraftModal-datePreview">
+              {app.translator.trans('fof-drafts.forum.schedule_draft_modal.schedule_time_preview', {
+                datetime: this.formattedDateTime(),
+              })}
+            </div>
+          )}
           <div className="Form-group ScheduleDraftModal-submitButtons">
             {}
             {this.isScheduled() && (
@@ -161,13 +164,18 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     return formatted;
   }
 
-  unschedule(e: Event) {
+  async unschedule(e: Event) {
     e.preventDefault();
 
-    this.loading = true;
+    const confirmed = await app.confirm({
+      message: app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_warning'),
+      confirmText: app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_button'),
+    });
 
-    // Save draft with no scheduled post time
-    if (confirm(app.translator.trans('fof-drafts.forum.schedule_draft_modal.unschedule_warning') as string)) {
+    if (confirmed) {
+      this.loading = true;
+      m.redraw();
+
       this.attrs.draft
         .save({ scheduledFor: null, clearValidationError: true })
         .then(() => {

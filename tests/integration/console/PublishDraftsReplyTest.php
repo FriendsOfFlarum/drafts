@@ -38,6 +38,11 @@ class PublishDraftsReplyTest extends ConsoleTestCase
             'users' => [
                 $this->normalUser(),
             ],
+            'group_permission' => [
+                ['group_id' => 3, 'permission' => 'user.scheduleDrafts'],
+                // Each test adds a second due draft for the same author.
+                ['group_id' => 3, 'permission' => 'postWithoutThrottle'],
+            ],
             'discussions' => [
                 [
                     'id'         => 1,

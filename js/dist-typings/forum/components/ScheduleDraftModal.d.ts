@@ -23,7 +23,7 @@ export default class ScheduleDraftModal extends FormModal<ScheduleDraftModalAttr
     changed(): boolean;
     isScheduled(): boolean;
     formattedDateTime(): string;
-    unschedule(e: Event): void;
+    unschedule(e: Event): Promise<void>;
     onsubmit(e: Event): void;
 }
 export {};

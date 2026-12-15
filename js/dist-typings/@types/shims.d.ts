@@ -14,6 +14,7 @@ declare module 'flarum/forum/states/ComposerState' {
     saving?: boolean;
     justSaved?: boolean;
     autosaveInterval?: ReturnType<typeof setInterval>;
+    pendingDraftExit?: Promise<boolean> | null;
 
     // Custom methods added by fof/drafts
     changed?(): boolean;

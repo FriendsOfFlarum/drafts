@@ -14,7 +14,7 @@ export default class DraftsList extends Component<DraftsListAttrs> {
      * makes it report the sentinel afresh, and a page that leaves it in view still loads the next.
      */
     observeSentinel(el: Element): void;
-    deleteAll(e: MouseEvent): void;
+    deleteAll(e: MouseEvent): Promise<void>;
     controlItems(): ItemList<unknown>;
     view(): JSX.Element;
 }

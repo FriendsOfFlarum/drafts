@@ -57,9 +57,16 @@ export default class DraftsList extends Component<DraftsListAttrs> {
     this.observedOffset = this.attrs.state.nextOffset;
   }
 
-  deleteAll(e: MouseEvent) {
+  async deleteAll(e: MouseEvent) {
     $(e.currentTarget as HTMLElement).trigger('mouseleave');
-    if (!confirm(app.translator.trans('fof-drafts.forum.dropdown.delete_all_alert') as string)) return;
+
+    const confirmed = await app.confirm({
+      message: app.translator.trans('fof-drafts.forum.dropdown.delete_all_alert'),
+      confirmText: app.translator.trans('fof-drafts.forum.dropdown.delete_all_button'),
+      danger: true,
+    });
+
+    if (!confirmed) return;
 
     haptic('heavy');
     app
@@ -71,6 +78,8 @@ export default class DraftsList extends Component<DraftsListAttrs> {
         // Clear drafts from store
         const drafts = app.store.all<Draft>('drafts');
         drafts.forEach((draft) => app.store.remove(draft));
+        // store.remove() doesn't mark them deleted; the composer's draft is no longer a saved copy.
+        if (app.composer.draft) app.composer.draft.exists = false;
         setDraftCount(0);
         this.attrs.state.hasNextPage = false;
         this.attrs.state.nextOffset = 0;

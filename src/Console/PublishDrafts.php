@@ -17,8 +17,11 @@ use Flarum\Api\Resource\AbstractResource;
 use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
+use Flarum\Discussion\Discussion;
 use Flarum\Foundation\KnownError;
 use Flarum\Foundation\ValidationException;
+use Flarum\Post\Post;
+use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
 use FoF\Drafts\Draft;
 use ReflectionClass;
@@ -57,12 +60,49 @@ class PublishDrafts extends AbstractCommand
             return AbstractCommand::FAILURE;
         }
 
-        foreach (Draft::where('scheduled_for', '<=', Carbon::now())->with('user')->get() as $draft) {
+        $due = Draft::where('scheduled_for', '<=', Carbon::now())
+            // A skipped draft waits for its author to see the error and reschedule it, which clears it.
+            ->where(fn ($query) => $query->whereNull('scheduled_validation_error')->orWhere('scheduled_validation_error', ''))
+            ->with('user')
+            ->orderBy('scheduled_for')
+            ->orderBy('id')
+            ->get();
+
+        /** @var array<int, bool> $mustWait */
+        $mustWait = [];
+
+        foreach ($due as $draft) {
             try {
+                if ($draft->user->cannot('user.scheduleDrafts')) {
+                    $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_schedule_error'), 'its author can no longer schedule drafts');
+                    continue;
+                }
+
+                // Checked before the per-draft lookups, so an author's backlog costs one draft's checks per run.
+                if ($mustWait[$draft->user_id] ?? false) {
+                    $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
+                    continue;
+                }
+
                 $relationships = $draft->relationships ?: [];
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
-                    $discussionId = $relationships['discussion']['data']['id'];
+                    // The draft's relationships are free-form; only look up an id the discussions table can hold.
+                    $discussionId = filter_var($relationships['discussion']['data']['id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 2147483647]]);
+
+                    // process() runs the endpoint without its permission checks, so they're repeated here.
+                    $discussion = $discussionId === false ? null : Discussion::whereVisibleTo($draft->user)->find($discussionId);
+
+                    if (!$discussion || $draft->user->cannot('reply', $discussion)) {
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_reply_error'), 'its author can no longer reply to discussion '.($discussionId ?: '?'));
+                        continue;
+                    }
+
+                    if ($mustWait[$draft->user_id] ??= $this->mustWait($draft)) {
+                        $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
+                        continue;
+                    }
+
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
                     $post = $this->api->forResource(PostResource::class)
@@ -84,14 +124,21 @@ class PublishDrafts extends AbstractCommand
                             ],
                         ], [], ['actor' => $draft->user]);
 
-                    $post->created_at = $draft->scheduled_for;
                     $post->ip_address = $draft->ip_address;
                     $post->save();
                 } else {
                     if (empty(trim((string) $draft->title))) {
-                        $draft->scheduled_validation_error = $this->translator->trans('fof-drafts.console.no_title_error');
-                        $draft->save();
-                        $this->error("Draft {$draft->id} skipped: discussion title is missing.");
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.no_title_error'), 'discussion title is missing');
+                        continue;
+                    }
+
+                    if ($draft->user->cannot('startDiscussion')) {
+                        $this->skip($draft, $this->translator->trans('fof-drafts.console.cannot_start_discussion_error'), 'its author can no longer start discussions');
+                        continue;
+                    }
+
+                    if ($mustWait[$draft->user_id] ??= $this->mustWait($draft)) {
+                        $this->info("Draft {$draft->id} left for the next run: its author has just posted.");
                         continue;
                     }
 
@@ -112,28 +159,19 @@ class PublishDrafts extends AbstractCommand
                             ],
                         ], [], ['actor' => $draft->user]);
 
-                    $discussion->created_at = $draft->scheduled_for;
-                    $discussion->save();
-
-                    // Lazy-loaded rather than assigned; a null must not take down the batch.
-                    if (($firstPost = $discussion->firstPost) !== null) {
-                        $firstPost->created_at = $draft->scheduled_for;
-                        $firstPost->ip_address = $draft->ip_address;
-                        $firstPost->save();
-                    }
+                    $discussion->firstPost->ip_address = $draft->ip_address;
+                    $discussion->firstPost->save();
 
                     $this->info("Published draft discussion: $discussion->id");
                 }
                 $draft->delete();
+                $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
             } catch (ErrorProvider|KnownError|ValidationException $e) {
                 // Every way the API layer refuses a draft; isolate it and move on.
                 // Anything else is a defect and aborts, so the cron exit code reports it.
                 $message = $this->describeError($e);
 
-                $draft->scheduled_validation_error = $message;
-                $draft->save();
-
-                $this->error("Draft {$draft->id} could not be published: {$message}");
+                $this->skip($draft, $message, $message);
             }
         }
 
@@ -224,5 +262,33 @@ class PublishDrafts extends AbstractCommand
         return $e instanceof KnownError
             ? $e->getType()
             : (new ReflectionClass($e))->getShortName();
+    }
+
+    /**
+     * Records why the draft wasn't published, unless its author has rescheduled it since this run loaded it.
+     */
+    protected function skip(Draft $draft, string $error, string $reason): void
+    {
+        Draft::whereKey($draft->id)
+            ->where('scheduled_for', $draft->scheduled_for)
+            ->update(['scheduled_validation_error' => $error]);
+
+        $this->error("Draft {$draft->id} skipped: {$reason}.");
+    }
+
+    /**
+     * Mirrors core's PostCreationThrottler, which is HTTP middleware that process() never goes through.
+     */
+    protected function mustWait(Draft $draft): bool
+    {
+        if ($draft->user->can('postWithoutThrottle')) {
+            return false;
+        }
+
+        $since = Carbon::now()->subSeconds(PostCreationThrottler::$timeout);
+
+        return Post::where('user_id', $draft->user_id)
+            ->where(fn ($query) => $query->where('created_at', '>=', $since)->orWhere('edited_at', '>=', $since))
+            ->exists();
     }
 }

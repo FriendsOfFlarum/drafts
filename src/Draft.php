@@ -26,6 +26,7 @@ use Flarum\User\User;
  * @property string              $ip_address
  * @property string              $scheduled_validation_error
  * @property array               $extra
+ * @property User                $user
  */
 class Draft extends AbstractModel
 {
@@ -39,7 +40,7 @@ class Draft extends AbstractModel
     ];
 
     /**
-     * @return \Illuminate\Database\Eloquent\Relations\BelongsTo
+     * @return \Illuminate\Database\Eloquent\Relations\BelongsTo<User, $this>
      */
     public function user()
     {
