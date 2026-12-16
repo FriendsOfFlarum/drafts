@@ -10,6 +10,25 @@ import { adjustDraftCount } from './utils/draftCount';
 import fillRelationship from './utils/fillRelationship';
 import type Draft from './models/Draft';
 
+// As the API receives it: keys whose value is undefined don't survive JSON. Only absent reads as empty.
+const onTheWire = (value: any): any => JSON.parse(JSON.stringify(value ?? '')) ?? '';
+
+// Only keys the composer has sent since it opened can have been removed from the draft.
+const composerKeys = (composer: ComposerState): Set<string> => (composer.draftDataKeys ??= new Set());
+
+// Runs once every extension has set up the body, so a stored key the composer sends from the start counts.
+export function recordComposerKeys(composer: ComposerState): void {
+  Object.keys(composer.data?.() || {}).forEach((key) => composerKeys(composer).add(key));
+}
+
+// Model.save() merges what it sends into the draft, and neither the response nor a failed save's rollback
+// removes the undeclared keys the server keeps in `extra` instead. Left there, they compare as stale values.
+const dropKeys = (draft: Draft, sent: Record<string, any>, stale: (key: string) => boolean): void => {
+  Object.keys(sent)
+    .filter(stale)
+    .forEach((key) => delete draft.data.attributes?.[key]);
+};
+
 export default function () {
   // Add changed() method to ComposerState
   ComposerState.prototype['changed'] = function (this: ComposerState): boolean {
@@ -30,15 +49,24 @@ export default function () {
       return false;
     }
 
-    const getData = (fieldKey: string): string => (fieldKey === 'content' ? this.fields.content() : currentData[fieldKey]) || '';
+    const getData = (fieldKey: string): any => onTheWire(fieldKey === 'content' ? this.fields.content() : currentData[fieldKey]);
+
+    const draftAttributes: Record<string, any> = draft?.data?.attributes || {};
+    const draftExtra: Record<string, any> = draftAttributes.extra || {};
+    // Undeclared keys come back in `extra`, fields DraftResource declares at the top level.
+    const getDraftData = (fieldKey: string): any => (fieldKey in draftExtra ? draftExtra[fieldKey] : draftAttributes[fieldKey]) ?? '';
 
     for (const field of fields) {
       const fieldValue = getData(field);
-      const draftFieldValue = draft?.data?.attributes?.[field];
+      const draftFieldValue = getDraftData(field);
 
       if ((!draft && fieldValue) || (draft && !deepEqual(fieldValue, draftFieldValue))) {
         return true;
       }
+    }
+
+    if (Object.keys(draftExtra).some((key) => composerKeys(this).has(key) && !(key in currentData) && getDraftData(key) !== '')) {
+      return true;
     }
 
     // Check if relationships exist and need comparison
@@ -121,7 +149,11 @@ export default function () {
 
     // Helper to serialize relationships for API and filter read-only fields
     const serializeRelationships = (draftData: any): any => {
-      const serialized = { ...draftData };
+      // Undeclared keys are merged over this server-side; a stored key the composer never sent (a disabled
+      // extension's) has to be sent back to survive.
+      Object.keys(draftData).forEach((key) => composerKeys(this).add(key));
+      const kept = Object.fromEntries(Object.entries(draft?.extra() || {}).filter(([key]) => !composerKeys(this).has(key)));
+      const serialized = { extra: kept, ...draftData };
 
       // Remove read-only fields that shouldn't be sent to API
       delete serialized.scheduledValidationError;
@@ -166,14 +198,23 @@ export default function () {
       if (!rawData) return;
 
       const updatePayload = serializeRelationships(rawData);
+      const attributesBefore = { ...draft.data.attributes };
 
       draft
         .save(updatePayload)
+        .then((savedDraft: any) => {
+          // A declared field the response leaves out, such as a write-only one, keeps the value sent.
+          const stored = savedDraft.payload.data.attributes.extra || {};
+          dropKeys(draft, updatePayload, (key) => key in stored);
+          afterSave();
+        })
         .catch((saveError: any) => {
           console.error('Draft save failed:', saveError);
           console.error('Response:', saveError.response);
-        })
-        .then(() => afterSave());
+          dropKeys(draft, updatePayload, (key) => !(key in attributesBefore));
+          this.saving = false;
+          m.redraw();
+        });
     } else {
       const rawData = this.data?.();
       if (!rawData) return;
@@ -288,6 +329,7 @@ export default function () {
   // Clear draft on composer clear
   extend(ComposerState.prototype, 'clear', function (this: ComposerState) {
     this.draft = null;
+    this.draftDataKeys = new Set();
     if (this.autosaveInterval) clearInterval(this.autosaveInterval);
   });
 
@@ -361,6 +403,13 @@ export default function () {
 
   extend('flarum/forum/components/DiscussionComposer', 'oninit', initComposerBody);
   extend('flarum/forum/components/ReplyComposer', 'oninit', initComposerBody);
+
+  function recordOnCreate(this: any): void {
+    recordComposerKeys(this.composer);
+  }
+
+  extend('flarum/forum/components/DiscussionComposer', 'oncreate', recordOnCreate);
+  extend('flarum/forum/components/ReplyComposer', 'oncreate', recordOnCreate);
 
   // Delete drafts when submitted
   function deleteDraftsOnSubmit(this: any): void {

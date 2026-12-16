@@ -12,21 +12,40 @@
 namespace FoF\Drafts\Console;
 
 use Carbon\Carbon;
+use Closure;
+use Flarum\Api\Context;
+use Flarum\Api\Endpoint\Endpoint;
 use Flarum\Api\JsonApi;
 use Flarum\Api\Resource\DiscussionResource;
 use Flarum\Api\Resource\PostResource;
 use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
-use Flarum\Foundation\ValidationException;
+use Flarum\Foundation\ErrorHandling\HandledError;
+use Flarum\Foundation\ErrorHandling\Registry;
+use Flarum\Foundation\KnownError;
+use Flarum\Http\RequestUtil;
+use Flarum\Post\Event\Saving;
 use Flarum\Post\Post;
 use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
+use Flarum\User\User;
 use FoF\Drafts\Draft;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Support\Arr;
+use Laminas\Diactoros\ServerRequestFactory;
+use ReflectionClass;
 use Symfony\Contracts\Translation\TranslatorInterface;
+use Throwable;
+use Tobyz\JsonApiServer\Exception\ErrorProvider;
+use Tobyz\JsonApiServer\Schema\Field\Attribute;
 
 class PublishDrafts extends AbstractCommand
 {
-    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator)
+    protected ?User $author = null;
+
+    protected ?Post $post = null;
+
+    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors, protected Dispatcher $events)
     {
         parent::__construct();
     }
@@ -62,8 +81,16 @@ class PublishDrafts extends AbstractCommand
             ->orderBy('id')
             ->get();
 
+        // Matched by the actor instance a draft is published as, which core passes on to a discussion's first post.
+        $this->events->listen(Saving::class, function (Saving $event): void {
+            if ($event->actor === $this->author && !$event->post->exists) {
+                $this->post ??= $event->post;
+            }
+        });
+
         /** @var array<int, bool> $mustWait */
         $mustWait = [];
+        $failure = null;
 
         foreach ($due as $draft) {
             try {
@@ -78,7 +105,7 @@ class PublishDrafts extends AbstractCommand
                     continue;
                 }
 
-                $relationships = $draft->relationships;
+                $relationships = $draft->relationships ?: [];
 
                 if (is_array($relationships) && isset($relationships['discussion']['data']['id'])) {
                     // The draft's relationships are free-form; only look up an id the discussions table can hold.
@@ -99,15 +126,14 @@ class PublishDrafts extends AbstractCommand
 
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
-                    // Create a post reply using JsonApi
-                    $post = $this->api->forResource(PostResource::class)
+                    $error = $this->publish($draft, fn () => $this->api->forResource(PostResource::class)
                         ->forEndpoint('create')
                         ->process([
                             'data' => [
                                 'type'       => 'posts',
-                                'attributes' => [
+                                'attributes' => $this->attributesFor($draft, PostResource::class, [
                                     'content' => $draft->content,
-                                ],
+                                ]),
                                 'relationships' => [
                                     'discussion' => [
                                         'data' => [
@@ -117,10 +143,7 @@ class PublishDrafts extends AbstractCommand
                                     ],
                                 ],
                             ],
-                        ], [], ['actor' => $draft->user]);
-
-                    $post->ip_address = $draft->ip_address;
-                    $post->save();
+                        ], [], ['actor' => $draft->user]));
                 } else {
                     if (empty(trim((string) $draft->title))) {
                         $this->skip($draft, $this->translator->trans('fof-drafts.console.no_title_error'), 'discussion title is missing');
@@ -139,18 +162,12 @@ class PublishDrafts extends AbstractCommand
 
                     $this->info('Publishing draft discussion');
 
-                    // Create a new discussion using JsonApi
-                    $attributes = [
+                    $attributes = $this->attributesFor($draft, DiscussionResource::class, [
                         'title'   => $draft->title,
                         'content' => $draft->content,
-                    ];
+                    ]);
 
-                    // Merge any extra attributes (e.g., tags, etc.) stored in the draft
-                    if (is_array($draft->extra) && !empty($draft->extra)) {
-                        $attributes = array_merge($attributes, $draft->extra);
-                    }
-
-                    $discussion = $this->api->forResource(DiscussionResource::class)
+                    $error = $this->publish($draft, fn () => $this->api->forResource(DiscussionResource::class)
                         ->forEndpoint('create')
                         ->process([
                             'data' => [
@@ -158,23 +175,196 @@ class PublishDrafts extends AbstractCommand
                                 'attributes'    => $attributes,
                                 'relationships' => $relationships,
                             ],
-                        ], [], ['actor' => $draft->user]);
+                        ], [], ['actor' => $draft->user])
+                        ->firstPost);
 
-                    $discussion->firstPost->ip_address = $draft->ip_address;
-                    $discussion->firstPost->save();
-
-                    $this->info("Published draft discussion: $discussion->id");
+                    $this->info("Published draft discussion: {$this->post->discussion_id}");
                 }
-                $draft->delete();
+
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
-            } catch (ValidationException $e) {
-                $this->skip($draft, $e->getMessage(), $e->getMessage());
+
+                if ($error !== null) {
+                    $this->error("Draft {$draft->id} published, then failed: {$this->describeError($error)}");
+
+                    if ($this->errors->handle($error)->getStatusCode() >= 500) {
+                        $failure ??= $error;
+                    }
+                }
+            } catch (Throwable $e) {
+                $handled = $this->errors->handle($e);
+
+                // A server error isn't the author's to fix, so it isn't recorded and the draft is retried next run.
+                // The rest of the run goes ahead; the first one is rethrown at the end so cron reports it.
+                if ($handled->getStatusCode() >= 500) {
+                    $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
+                    $failure ??= $e;
+                    continue;
+                }
+
+                $this->skip($draft, $this->messageForAuthor($handled), $this->describeError($e));
             }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
         }
 
         $this->info('Done.');
 
         return AbstractCommand::SUCCESS;
+    }
+
+    /**
+     * A post saved before something failed stays, as it does when posted by hand: the draft is deleted and
+     * the failure returned. Otherwise the failure is thrown and the draft is left as it is.
+     *
+     * @param Closure(): Post $create
+     */
+    protected function publish(Draft $draft, Closure $create): ?Throwable
+    {
+        $this->author = $draft->user;
+        $this->post = null;
+        $error = null;
+
+        try {
+            $post = $create();
+        } catch (Throwable $error) {
+            /** @var Post|null $post set by the Saving listener while $create() ran */
+            $post = $this->post;
+
+            // A failure inside core's transaction around a discussion rolls its first post back; the model still reads as saved.
+            if (!$post?->exists || !Post::whereKey($post->getKey())->useWritePdo()->exists()) {
+                throw $error;
+            }
+        } finally {
+            $this->author = null;
+        }
+
+        $this->post = $post;
+
+        // First, so a failure below can't leave the draft due to be posted again.
+        $draft->delete();
+
+        $post->ip_address = $draft->ip_address;
+        $post->save();
+
+        return $error;
+    }
+
+    /**
+     * The draft's own columns win over `extra`.
+     *
+     * Keys the author may not write are dropped: rescheduling leaves `extra` as it is, so a
+     * disabled extension or a lost permission would otherwise fail the draft on every run.
+     * Posts are dated when they're published, so `createdAt` is never replayed.
+     *
+     * @param class-string<DiscussionResource|PostResource> $resourceClass
+     * @param array<string, mixed>                          $own
+     *
+     * @return array<string, mixed>
+     */
+    protected function attributesFor(Draft $draft, string $resourceClass, array $own): array
+    {
+        $extra = $draft->extra;
+
+        if (!is_array($extra) || $extra === []) {
+            return $own;
+        }
+
+        unset($extra['createdAt']);
+
+        return array_merge(array_intersect_key($extra, $this->writableAttributesOf($resourceClass, $draft->user)), $own);
+    }
+
+    /**
+     * The create endpoint's own writability check, run ahead of it for the draft's author.
+     *
+     * @param class-string<DiscussionResource|PostResource> $resourceClass
+     *
+     * @return array<string, true>
+     */
+    protected function writableAttributesOf(string $resourceClass, User $actor): array
+    {
+        /** @var DiscussionResource|PostResource $resource */
+        $resource = $this->api->getResource($resourceClass);
+
+        /** @var Endpoint $create */
+        $create = Arr::first($resource->resolveEndpoints(), fn (Endpoint $endpoint) => $endpoint->name === 'create');
+
+        $context = (new Context($this->api, RequestUtil::withActor(ServerRequestFactory::fromGlobals(), $actor)))
+            ->withCollection($resource)
+            ->withResource($resource)
+            ->withEndpoint($create);
+        $context = $context->withModel($resource->newModel($context));
+
+        $names = [];
+
+        foreach ($context->fields($resource) as $field) {
+            // A relationship's name is still unknown at the attributes location.
+            if ($field instanceof Attribute && $field->isWritable($context->withField($field))) {
+                $names[$field->name] = true;
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * Validation messages are already written for the author; anything else is named by its HTTP status.
+     */
+    protected function messageForAuthor(HandledError $handled): string
+    {
+        if ($handled->getStatusCode() === 422) {
+            $details = array_filter(array_map(fn (array $error) => (string) ($error['detail'] ?? ''), $handled->getDetails()));
+
+            if ($details !== []) {
+                return implode("\n", $details);
+            }
+        }
+
+        return $this->translator->trans(match ($handled->getStatusCode()) {
+            403     => 'fof-drafts.console.permission_denied_error',
+            404     => 'fof-drafts.console.not_found_error',
+            default => 'fof-drafts.console.publish_failed_error',
+        });
+    }
+
+    /**
+     * For the console. UnprocessableEntityException::getMessage() is a print_r() dump.
+     */
+    protected function describeError(Throwable $e): string
+    {
+        if ($e instanceof ErrorProvider) {
+            $parts = [];
+
+            foreach ($e->getJsonApiErrors() as $error) {
+                $text = (string) ($error['detail'] ?? $error['title'] ?? '');
+                $pointer = $error['source']['pointer'] ?? null;
+
+                if ($pointer !== null) {
+                    $text = $text === '' ? (string) $pointer : "{$pointer}: {$text}";
+                }
+
+                if ($text !== '') {
+                    $parts[] = $text;
+                }
+            }
+
+            if ($parts !== []) {
+                return implode("\n", $parts);
+            }
+        }
+
+        $message = trim($e->getMessage());
+
+        if ($message !== '') {
+            return $message;
+        }
+
+        // KnownError instances such as PermissionDeniedException carry no message.
+        return $e instanceof KnownError
+            ? $e->getType()
+            : (new ReflectionClass($e))->getShortName();
     }
 
     /**

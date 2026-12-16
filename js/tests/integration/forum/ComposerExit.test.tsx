@@ -276,3 +276,19 @@ describe('deleting all drafts while one is open', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('opening another draft from the drafts list', () => {
+  it('leaves the open composer as it is when its changes are kept', async () => {
+    answerConfirm(false);
+    await openWithDraft('Saved by autosave', '');
+    app.composer.fields.content('Saved by autosave, then more');
+    jest.spyOn(app.composer, 'show').mockResolvedValue();
+    const other = app.store.pushPayload<Draft>({
+      data: { type: 'drafts', id: '8', attributes: { title: 'Other', content: 'Other', relationships: {}, extra: { poll: 'Other poll' } } },
+    });
+
+    await new DraftsListState().showComposer(other);
+
+    expect((app.composer.fields as any).poll).toBeUndefined();
+  });
+});
