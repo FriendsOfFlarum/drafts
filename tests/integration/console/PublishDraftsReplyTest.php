@@ -13,6 +13,7 @@ namespace FoF\Drafts\Tests\integration\console;
 
 use Flarum\Extend;
 use Flarum\Foundation\ValidationException;
+use Flarum\Post\CommentPost;
 use Flarum\Post\Event\Posted;
 use Flarum\Testing\integration\ConsoleTestCase;
 use Flarum\Testing\integration\RetrievesAuthorizedUsers;
@@ -27,6 +28,7 @@ use PHPUnit\Framework\Attributes\Test;
 class PublishDraftsReplyTest extends ConsoleTestCase
 {
     use RetrievesAuthorizedUsers;
+    use RunsPublishCommand;
 
     private const PAST = '2020-01-01 00:00:00';
 
@@ -180,12 +182,7 @@ class PublishDraftsReplyTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('The run must fail');
-        } catch (LogicException $e) {
-            $this->assertSame('listener down', $e->getMessage());
-        }
+        $this->assertPublishReports(['listener down']);
 
         $posts = $this->database()->table('posts')->where('content', 'like', '%Explodes%')->get();
         $this->assertCount(1, $posts);
@@ -213,7 +210,7 @@ class PublishDraftsReplyTest extends ConsoleTestCase
             ],
         ]);
 
-        $output = $this->runCommand(['command' => 'drafts:publish']);
+        $output = $this->assertPublishReports(['Not allowed after all.'], 0);
 
         $posts = $this->database()->table('posts')->where('content', 'like', '%Rejected late%')->get();
         $this->assertCount(1, $posts);
@@ -222,5 +219,84 @@ class PublishDraftsReplyTest extends ConsoleTestCase
         $this->assertStringContainsString('Not allowed after all.', $output);
         $this->assertStringContainsString('Done.', $output);
         $this->assertNotNull($this->database()->table('posts')->where('content', 'like', '%Same author, later%')->first());
+    }
+
+    #[Test]
+    public function every_failure_after_a_reply_is_saved_is_reported(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Posted::class, function (Posted $event): void {
+                $content = (string) $event->post->content;
+
+                if (str_contains($content, 'Server error')) {
+                    throw new LogicException('listener down');
+                }
+
+                if (str_contains($content, 'Rejected late')) {
+                    throw new ValidationException(['content' => 'Not allowed after all.']);
+                }
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft(['id' => 18, 'content' => 'Server error']),
+                $this->replyDraft(['id' => 19, 'content' => 'Rejected late']),
+            ],
+        ]);
+
+        $output = $this->assertPublishReports(['listener down', 'Not allowed after all.']);
+
+        $this->assertStringContainsString('Draft 18 published, then failed: listener down', $output);
+        $this->assertStringContainsString('Draft 19 published, then failed', $output);
+    }
+
+    #[Test]
+    public function two_failures_on_one_reply_are_both_reported(): void
+    {
+        $this->extend(
+            (new Extend\Event())
+                ->listen(Posted::class, function (Posted $event): void {
+                    if (str_contains((string) $event->post->content, 'Twice')) {
+                        throw new ValidationException(['content' => 'Not allowed after all.']);
+                    }
+                })
+                ->listen('eloquent.updating: '.CommentPost::class, function (CommentPost $post): void {
+                    if ($post->ip_address === '10.0.0.7') {
+                        throw new LogicException('database down');
+                    }
+                })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft(['id' => 21, 'content' => 'Twice', 'ip_address' => '10.0.0.7']),
+            ],
+        ]);
+
+        $this->assertPublishReports(['Not allowed after all.', 'database down']);
+    }
+
+    #[Test]
+    public function failure_to_store_the_ip_address_counts_as_published(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen('eloquent.updating: '.CommentPost::class, function (CommentPost $post): void {
+                if ($post->ip_address === '10.0.0.7') {
+                    throw new ValidationException(['ip' => 'No address.']);
+                }
+            })
+        );
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->replyDraft(['id' => 20, 'user_id' => 1, 'content' => 'Without address', 'ip_address' => '10.0.0.7']),
+            ],
+        ]);
+
+        $output = $this->assertPublishReports(['No address.'], 0);
+
+        $this->assertStringContainsString('Draft 20 published, then failed', $output);
+        $this->assertNull($this->database()->table('drafts')->where('id', 20)->first());
     }
 }

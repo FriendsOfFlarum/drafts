@@ -31,11 +31,12 @@ use Tobyz\JsonApiServer\Exception\InternalServerErrorException;
  * isolation and `extra` merge precedence.
  *
  * setUp's drafts never reach the API. Tests that need an API call append their own with
- * ids >= 10: prepareDatabase merges recursively, and nothing boots until runCommand().
+ * ids >= 10: prepareDatabase merges recursively, and nothing boots until the command runs.
  */
 class PublishDraftsTest extends ConsoleTestCase
 {
     use RetrievesAuthorizedUsers;
+    use RunsPublishCommand;
 
     private const PAST = '2020-01-01 00:00:00';
     private const FUTURE = '2099-01-01 00:00:00';
@@ -155,7 +156,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        $output = $this->runCommand(['command' => 'drafts:publish']);
+        $output = $this->assertPublishReports([], 0);
 
         $this->assertStringContainsString('Done.', $output, 'Publish loop must run to completion');
 
@@ -218,7 +219,7 @@ class PublishDraftsTest extends ConsoleTestCase
     }
 
     /**
-     * Not the author's to fix, so nothing is recorded on the draft; the run still fails so cron reports it.
+     * Not the author's to fix, so nothing is recorded on the draft; it is logged and the run still fails.
      */
     #[Test]
     public function unexpected_exception_fails_the_run_after_the_other_drafts(): void
@@ -238,12 +239,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('The run must fail');
-        } catch (LogicException $e) {
-            $this->assertSame('boom', $e->getMessage());
-        }
+        $this->assertPublishReports(['boom']);
 
         $this->assertEmpty($this->database()->table('drafts')->where('id', 20)->value('scheduled_validation_error'));
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
@@ -278,12 +274,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('The run must fail');
-        } catch (LogicException $e) {
-            $this->assertSame('listener down', $e->getMessage());
-        }
+        $this->assertPublishReports(['listener down']);
 
         $discussions = $this->database()->table('discussions')->where('title', 'Started badly')->get();
         $this->assertCount(1, $discussions);
@@ -304,11 +295,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('The run must fail');
-        } catch (LogicException) {
-        }
+        $this->assertPublishReports(['listener down']);
 
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Started badly')->first());
         $this->assertNotNull($this->database()->table('drafts')->where('id', 27)->first());
@@ -339,12 +326,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('The run must fail');
-        } catch (LogicException $e) {
-            $this->assertSame('listener down', $e->getMessage());
-        }
+        $this->assertPublishReports(['listener down']);
 
         $this->assertNull($this->database()->table('discussions')->where('title', 'Rolled back')->first());
         $this->assertSame(0, $this->database()->table('posts')->where('content', 'like', '%Never live%')->count());
@@ -352,8 +334,79 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Same author, later')->first());
     }
 
+    private function failWhileSaving(): void
+    {
+        $this->extend(
+            (new Extend\Event())->listen(Saving::class, function (Saving $event): void {
+                if (str_starts_with($event->discussion->title, 'Fails')) {
+                    throw new LogicException($event->discussion->title);
+                }
+            })
+        );
+    }
+
+    /**
+     * These drafts stay due and fail again every minute.
+     */
     #[Test]
-    public function server_error_from_the_api_aborts_the_run(): void
+    public function drafts_that_stay_due_are_reported_once_per_author(): void
+    {
+        $this->failWhileSaving();
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 30, 'title' => 'Fails first']),
+                $this->discussionDraft(['id' => 31, 'title' => 'Fails again']),
+                $this->discussionDraft(['id' => 32, 'user_id' => 3, 'title' => 'Fails elsewhere']),
+            ],
+        ]);
+
+        $output = $this->assertPublishReports(['Fails first', 'Fails elsewhere']);
+
+        $this->assertStringContainsString('Draft 31 failed: Fails again', $output);
+    }
+
+    #[Test]
+    public function failing_reporter_does_not_stop_the_run(): void
+    {
+        $this->failWhileSaving();
+        $this->extend((new Extend\ErrorHandling())->reporter(ThrowingReporter::class));
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 33, 'title' => 'Fails']),
+                $this->discussionDraft(['id' => 34, 'user_id' => 3, 'title' => 'Due after it']),
+            ],
+        ]);
+
+        $output = $this->assertPublishReports(['Fails']);
+
+        $this->assertStringContainsString('log not writable', $output);
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Due after it')->first());
+    }
+
+    #[Test]
+    public function reporter_that_cannot_be_created_does_not_stop_the_run(): void
+    {
+        $this->failWhileSaving();
+        $this->extend((new Extend\ErrorHandling())->reporter(UnresolvableReporter::class));
+
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft(['id' => 35, 'title' => 'Fails']),
+                $this->discussionDraft(['id' => 36, 'user_id' => 3, 'title' => 'Due after it']),
+            ],
+        ]);
+
+        // Resolving stops at the broken one, which is registered before the recording one.
+        $output = $this->assertPublishReports([]);
+
+        $this->assertStringContainsString('reporter misconfigured', $output);
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Due after it')->first());
+    }
+
+    #[Test]
+    public function server_error_from_the_api_fails_the_run(): void
     {
         $this->extend(
             (new Extend\Event())->listen(Saving::class, function (): never {
@@ -367,11 +420,7 @@ class PublishDraftsTest extends ConsoleTestCase
             ],
         ]);
 
-        try {
-            $this->runCommand(['command' => 'drafts:publish']);
-            $this->fail('A server error must not be recorded on the draft as its author\'s problem');
-        } catch (InternalServerErrorException) {
-        }
+        $this->assertPublishReports(['upstream down']);
 
         $this->assertEmpty($this->database()->table('drafts')->where('id', 21)->value('scheduled_validation_error'));
     }

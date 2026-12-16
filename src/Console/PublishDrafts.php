@@ -22,6 +22,7 @@ use Flarum\Console\AbstractCommand;
 use Flarum\Discussion\Discussion;
 use Flarum\Foundation\ErrorHandling\HandledError;
 use Flarum\Foundation\ErrorHandling\Registry;
+use Flarum\Foundation\ErrorHandling\Reporter;
 use Flarum\Foundation\KnownError;
 use Flarum\Http\RequestUtil;
 use Flarum\Post\Event\Saving;
@@ -30,6 +31,7 @@ use Flarum\Post\PostCreationThrottler;
 use Flarum\Settings\SettingsRepositoryInterface;
 use Flarum\User\User;
 use FoF\Drafts\Draft;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\ServerRequestFactory;
@@ -45,7 +47,7 @@ class PublishDrafts extends AbstractCommand
 
     protected ?Post $post = null;
 
-    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors, protected Dispatcher $events)
+    public function __construct(protected JsonApi $api, protected SettingsRepositoryInterface $settings, protected TranslatorInterface $translator, protected Registry $errors, protected Dispatcher $events, protected Container $container)
     {
         parent::__construct();
     }
@@ -90,7 +92,8 @@ class PublishDrafts extends AbstractCommand
 
         /** @var array<int, bool> $mustWait */
         $mustWait = [];
-        $failure = null;
+        $failed = false;
+        $reported = [];
 
         foreach ($due as $draft) {
             try {
@@ -126,7 +129,7 @@ class PublishDrafts extends AbstractCommand
 
                     $this->info("Publishing draft reply for discussion {$discussionId}");
 
-                    $error = $this->publish($draft, fn () => $this->api->forResource(PostResource::class)
+                    $errors = $this->publish($draft, fn () => $this->api->forResource(PostResource::class)
                         ->forEndpoint('create')
                         ->process([
                             'data' => [
@@ -167,7 +170,7 @@ class PublishDrafts extends AbstractCommand
                         'content' => $draft->content,
                     ]);
 
-                    $error = $this->publish($draft, fn () => $this->api->forResource(DiscussionResource::class)
+                    $errors = $this->publish($draft, fn () => $this->api->forResource(DiscussionResource::class)
                         ->forEndpoint('create')
                         ->process([
                             'data' => [
@@ -183,21 +186,27 @@ class PublishDrafts extends AbstractCommand
 
                 $mustWait[$draft->user_id] = !$draft->user->can('postWithoutThrottle');
 
-                if ($error !== null) {
+                foreach ($errors as $error) {
                     $this->error("Draft {$draft->id} published, then failed: {$this->describeError($error)}");
 
-                    if ($this->errors->handle($error)->getStatusCode() >= 500) {
-                        $failure ??= $error;
-                    }
+                    $this->report($error);
+
+                    $failed = $failed || $this->errors->handle($error)->getStatusCode() >= 500;
                 }
             } catch (Throwable $e) {
                 $handled = $this->errors->handle($e);
 
                 // A server error isn't the author's to fix, so it isn't recorded and the draft is retried next run.
-                // The rest of the run goes ahead; the first one is rethrown at the end so cron reports it.
                 if ($handled->getStatusCode() >= 500) {
                     $this->error("Draft {$draft->id} failed: {$this->describeError($e)}");
-                    $failure ??= $e;
+                    $failed = true;
+
+                    // Retried every run, so an author's broken drafts would otherwise flood the log.
+                    if (!isset($reported[$draft->user_id])) {
+                        $this->report($e);
+                        $reported[$draft->user_id] = true;
+                    }
+
                     continue;
                 }
 
@@ -205,8 +214,8 @@ class PublishDrafts extends AbstractCommand
             }
         }
 
-        if ($failure !== null) {
-            throw $failure;
+        if ($failed) {
+            return AbstractCommand::FAILURE;
         }
 
         $this->info('Done.');
@@ -215,16 +224,44 @@ class PublishDrafts extends AbstractCommand
     }
 
     /**
+     * Cron discards the console output by default, and a post that was kept leaves no draft to show the error on.
+     */
+    protected function report(Throwable $error): void
+    {
+        try {
+            /** @var iterable<Reporter> $reporters created one by one as they're iterated */
+            $reporters = $this->container->tagged(Reporter::class);
+
+            foreach ($reporters as $reporter) {
+                try {
+                    $reporter->report($error);
+                } catch (Throwable $e) {
+                    $this->reportingFailed($e);
+                }
+            }
+        } catch (Throwable $e) {
+            $this->reportingFailed($e);
+        }
+    }
+
+    protected function reportingFailed(Throwable $e): void
+    {
+        $this->error("The error could not be reported: {$this->describeError($e)}");
+    }
+
+    /**
      * A post saved before something failed stays, as it does when posted by hand: the draft is deleted and
-     * the failure returned. Otherwise the failure is thrown and the draft is left as it is.
+     * the failures returned. Otherwise the failure is thrown and the draft is left as it is.
      *
      * @param Closure(): Post $create
+     *
+     * @return list<Throwable>
      */
-    protected function publish(Draft $draft, Closure $create): ?Throwable
+    protected function publish(Draft $draft, Closure $create): array
     {
         $this->author = $draft->user;
         $this->post = null;
-        $error = null;
+        $errors = [];
 
         try {
             $post = $create();
@@ -236,19 +273,26 @@ class PublishDrafts extends AbstractCommand
             if (!$post?->exists || !Post::whereKey($post->getKey())->useWritePdo()->exists()) {
                 throw $error;
             }
+
+            $errors[] = $error;
         } finally {
             $this->author = null;
         }
 
         $this->post = $post;
 
-        // First, so a failure below can't leave the draft due to be posted again.
-        $draft->delete();
-
         $post->ip_address = $draft->ip_address;
-        $post->save();
 
-        return $error;
+        // The draft first: while it exists, it is due to be posted again.
+        foreach ([$draft->delete(...), $post->save(...)] as $step) {
+            try {
+                $step();
+            } catch (Throwable $e) {
+                $errors[] = $e;
+            }
+        }
+
+        return $errors;
     }
 
     /**
