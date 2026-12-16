@@ -34,6 +34,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Arr;
 use Laminas\Diactoros\ServerRequestFactory;
 use ReflectionClass;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Throwable;
 use Tobyz\JsonApiServer\Exception\ErrorProvider;
@@ -351,7 +352,7 @@ class PublishDrafts extends AbstractCommand
             }
 
             if ($parts !== []) {
-                return implode("\n", $parts);
+                return implode('; ', $parts);
             }
         }
 
@@ -377,6 +378,16 @@ class PublishDrafts extends AbstractCommand
             ->update(['scheduled_validation_error' => $error]);
 
         $this->error("Draft {$draft->id} skipped: {$reason}.");
+    }
+
+    /**
+     * Error text can quote names from a draft, which the console would read as formatting tags or control codes.
+     */
+    protected function error(string $message): void
+    {
+        $line = (string) preg_replace('/(?:[\x00-\x1F\x7F]|\xC2[\x80-\x9F]|\xE2\x80[\xA8\xA9])+/', ' ', $message);
+
+        parent::error(OutputFormatter::escape($line));
     }
 
     /**
