@@ -175,6 +175,27 @@ class PublishDraftsTest extends ConsoleTestCase
     }
 
     #[Test]
+    public function error_text_is_printed_literally_on_one_line(): void
+    {
+        $this->prepareDatabase([
+            'drafts' => [
+                $this->discussionDraft([
+                    'id'            => 28,
+                    'title'         => 'Odd relationship',
+                    'relationships' => json_encode(["odd</info>\n\e[31mname\u{2028}end" => ['data' => []]]),
+                ]),
+                $this->discussionDraft(['id' => 29, 'title' => 'Due after it']),
+            ],
+        ]);
+
+        $output = $this->runCommand(['command' => 'drafts:publish']);
+
+        $this->assertStringContainsString('odd</info> [31mname end', $output);
+        $this->assertStringContainsString('Done.', $output);
+        $this->assertNotNull($this->database()->table('discussions')->where('title', 'Due after it')->first());
+    }
+
+    #[Test]
     public function validation_failure_is_recorded_as_a_readable_message(): void
     {
         $this->prepareDatabase([
