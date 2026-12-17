@@ -10,6 +10,7 @@ export default class Draft extends Model {
     scheduledFor(): Date | null | undefined;
     updatedAt(): Date | null | undefined;
     private loadedRelationships;
+    discussionId(): string | undefined;
     type(): 'reply' | 'privateDiscussion' | 'discussion';
     icon(): string;
     loadRelationships(force?: boolean): Record<string, any>;

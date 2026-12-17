@@ -5,9 +5,12 @@ export default class DraftsListState {
     hasNextPage: boolean;
     nextOffset: number;
     cache: any[];
+    private openRequest;
     deleteDraft(draft: Draft): Promise<void>;
     scheduleDraft(draft: Draft): void;
-    showComposer(draft: Draft): Promise<any> | undefined;
+    showComposer(draft: Draft): Promise<import("flarum/forum/states/ComposerState").default | undefined>;
+    private loadDiscussions;
+    private loadMissingDiscussions;
     load(): void;
     loadMore(): void;
 }
