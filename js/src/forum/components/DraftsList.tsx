@@ -130,9 +130,11 @@ export default class DraftsList extends Component<DraftsListAttrs> {
             <li
               className="DraftsList--loadMore"
               aria-hidden="true"
-              oncreate={(vnode: any) => this.observeSentinel(vnode.dom)}
+              oncreate={(vnode: any) => {
+                if (!state.loading && !state.loadingMore) this.observeSentinel(vnode.dom);
+              }}
               onupdate={(vnode: any) => {
-                if (this.observedOffset !== state.nextOffset) this.observeSentinel(vnode.dom);
+                if (!state.loading && !state.loadingMore && this.observedOffset !== state.nextOffset) this.observeSentinel(vnode.dom);
               }}
             />
           )}

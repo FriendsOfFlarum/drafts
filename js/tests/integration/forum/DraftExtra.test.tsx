@@ -232,7 +232,7 @@ describe('undeclared composer attributes kept in extra', () => {
   });
 
   it('sees removing the poll as a change in a draft opened into a mounted composer', async () => {
-    const discussion = app.store.pushPayload<any>({ data: { type: 'discussions', id: '1', attributes: { title: 'A discussion' } } });
+    const discussion = app.store.pushPayload<any>({ data: { type: 'discussions', id: '1', attributes: { title: 'A discussion', canReply: true } } });
     const draft = app.store.pushPayload<any>({
       data: {
         type: 'drafts',
@@ -253,6 +253,8 @@ describe('undeclared composer attributes kept in extra', () => {
     };
 
     await new DraftsListState().showComposer(draft);
+    expect(app.composer.draft).toBe(draft);
+    expect(app.composer.fields.poll).toEqual(poll);
     app.composer.fields.content('Body');
     delete (app.composer.fields as any).poll;
 

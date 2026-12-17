@@ -42,6 +42,11 @@ fof-drafts:
       tooltip: => fof-drafts.forum.dropdown.title
       alert: Are you sure you want to delete your draft?
       delete_all_alert: Are you sure you want to delete all your drafts?
+    reply_draft_preview:
+      title: Saved reply
+      content_label: Draft text
+      cannot_reply: You can no longer reply to this discussion. You can still copy your draft below.
+      discussion_unavailable: The original discussion is unavailable. You can still copy your draft below.
     schedule_draft_modal:
       title: => fof-drafts.ref.schedule_draft
       text: Schedule your draft to automatically post at a later time!
