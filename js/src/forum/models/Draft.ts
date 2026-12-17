@@ -1,7 +1,6 @@
 import app from 'flarum/forum/app';
 import Model from 'flarum/common/Model';
 import ItemList from 'flarum/common/utils/ItemList';
-import computed from 'flarum/common/utils/computed';
 import fillRelationship from '../utils/fillRelationship';
 import type User from 'flarum/common/models/User';
 import type Discussion from 'flarum/common/models/Discussion';
@@ -41,11 +40,21 @@ export default class Draft extends Model {
 
   private loadedRelationships: Record<string, any> | null = null;
 
+  discussionId(): string | undefined {
+    const discussion = this.relationships()?.discussion?.data;
+    const id = discussion?.id;
+    if (discussion?.type === 'discussions' && (typeof id === 'string' || typeof id === 'number') && /^[1-9][0-9]*$/.test(String(id))) {
+      return String(id);
+    }
+
+    return undefined;
+  }
+
   type(): 'reply' | 'privateDiscussion' | 'discussion' {
+    if (this.discussionId()) return 'reply';
+
     const relationships = this.loadRelationships();
-    if (relationships.discussion) {
-      return 'reply';
-    } else if (
+    if (
       flarum.extensions['fof-byobu'] &&
       flarum.extensions['fof-byobu'].discussions && // If private discussion composer is not exported, we can't support PM drafts.
       ('recipientGroups' in relationships || 'recipientUsers' in relationships)
@@ -75,6 +84,8 @@ export default class Draft extends Model {
       (Object.keys(this.loadedRelationships).length > 0 ||
         (Object.keys(this.loadedRelationships).length === 0 && Object.keys(this.relationships() || {}).length === 0))
     ) {
+      const discussionId = this.discussionId();
+      if (discussionId) this.loadedRelationships.discussion = app.store.getById<Discussion>('discussions', discussionId);
       return this.loadedRelationships;
     }
 

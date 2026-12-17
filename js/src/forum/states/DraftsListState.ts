@@ -1,4 +1,6 @@
 import app from 'flarum/forum/app';
+import type Discussion from 'flarum/common/models/Discussion';
+import ReplyDraftPreview from '../components/ReplyDraftPreview';
 import type Draft from '../models/Draft';
 import { adjustDraftCount } from '../utils/draftCount';
 
@@ -8,6 +10,7 @@ export default class DraftsListState {
   hasNextPage: boolean = false;
   nextOffset: number = 0;
   cache: any[] = [];
+  private openRequest = 0;
 
   async deleteDraft(draft: Draft) {
     // Autosave keeps running while the dialog is open, so decide now whether the composer holds anything else.
@@ -46,46 +49,82 @@ export default class DraftsListState {
     });
   }
 
-  showComposer(draft: Draft): Promise<any> | undefined {
+  async showComposer(draft: Draft) {
     if (this.loading) return;
 
-    return new Promise(async (resolve) => {
-      let componentClass: any;
-
-      switch (draft.type()) {
-        case 'privateDiscussion':
-          // Use lazy loading for byobu extension
-          try {
-            const byobuModule = await import('ext:fof/byobu/forum/pages/discussions/PrivateDiscussionComposer');
-            componentClass = byobuModule.default;
-          } catch (e) {
-            console.error('Failed to load byobu composer:', e);
-            return;
-          }
-          break;
-        case 'reply':
-          // Lazy load ReplyComposer
-          const replyModule = await import('flarum/forum/components/ReplyComposer');
-          componentClass = replyModule.default;
-          break;
-        default:
-          // Lazy load DiscussionComposer
-          const discussionModule = await import('flarum/forum/components/DiscussionComposer');
-          componentClass = discussionModule.default;
+    const request = ++this.openRequest;
+    const type = draft.type();
+    const discussionId = draft.discussionId();
+    if (discussionId) {
+      let discussion = app.store.getById<Discussion>('discussions', discussionId);
+      if (!discussion?.canReply()) {
+        try {
+          const [freshDiscussion] = await this.loadDiscussions([discussionId]);
+          discussion = freshDiscussion;
+        } catch {
+          return;
+        }
       }
 
-      const data = draft.compileData();
+      if (request !== this.openRequest || !draft.exists) return;
 
-      // Empty when the open composer's changes were kept.
-      if (!(await app.composer.load(componentClass, data))) return resolve(undefined);
+      if (!discussion?.canReply()) {
+        app.modal.show(ReplyDraftPreview, { draft, discussionAvailable: Boolean(discussion) });
+        return;
+      }
+    }
 
-      // Once the composer is mounted, show() renders the body synchronously, and its oncreate records the keys it sends.
-      Object.assign(app.composer.fields, data.fields);
+    let componentClass: any;
 
-      app.composer.show();
+    switch (type) {
+      case 'privateDiscussion':
+        try {
+          componentClass = (await import('ext:fof/byobu/forum/pages/discussions/PrivateDiscussionComposer')).default;
+        } catch (e) {
+          console.error('Failed to load byobu composer:', e);
+          return;
+        }
+        break;
+      case 'reply':
+        componentClass = (await import('flarum/forum/components/ReplyComposer')).default;
+        break;
+      default:
+        componentClass = (await import('flarum/forum/components/DiscussionComposer')).default;
+    }
 
-      return resolve(app.composer);
-    });
+    if (request !== this.openRequest || !draft.exists) return;
+
+    const data = draft.compileData();
+
+    if (!(await app.composer.load(componentClass, data))) return;
+
+    // Once the composer is mounted, show() renders the body synchronously, and its oncreate records the keys it sends.
+    Object.assign(app.composer.fields, data.fields);
+
+    app.composer.show();
+
+    return app.composer;
+  }
+
+  private loadDiscussions(ids: string[], background: boolean = false) {
+    return app.store.find<Discussion[]>(
+      'discussions',
+      { filter: { id: ids.join(',') }, page: { limit: ids.length }, include: '' },
+      undefined,
+      background ? { errorHandler: () => {} } : undefined
+    );
+  }
+
+  private async loadMissingDiscussions(drafts: Draft[]) {
+    const ids = new Set<string>();
+    for (const draft of drafts) {
+      const id = draft.discussionId();
+      if (id && !app.store.getById('discussions', id)) ids.add(id);
+    }
+
+    if (ids.size === 0) return;
+
+    await this.loadDiscussions([...ids], true).catch(() => {});
   }
 
   load() {
@@ -99,15 +138,15 @@ export default class DraftsListState {
     app.store
       .find<Draft[]>('drafts')
       .then(
-        (drafts) => {
-          app.cache.draftsLoaded = true;
-
+        async (drafts) => {
           // The badge count is derived from the server-side draftCount
           // attribute, which reflects the total number of drafts, so we
           // must not overwrite it with the number of drafts loaded here.
           const meta = drafts.payload?.meta?.page;
           this.nextOffset = (meta?.offset ?? 0) + (meta?.limit ?? drafts.length);
           this.hasNextPage = Boolean(drafts.payload?.links?.next);
+          await this.loadMissingDiscussions(drafts);
+          app.cache.draftsLoaded = true;
         },
         () => {}
       )
@@ -128,10 +167,11 @@ export default class DraftsListState {
     app.store
       .find<Draft[]>('drafts', { page: { offset: this.nextOffset, limit: 20 } })
       .then(
-        (drafts) => {
+        async (drafts) => {
           const meta = drafts.payload?.meta?.page;
           this.nextOffset = meta?.offset != null ? meta.offset + (meta.limit ?? drafts.length) : this.nextOffset + drafts.length;
           this.hasNextPage = Boolean(drafts.payload?.links?.next);
+          await this.loadMissingDiscussions(drafts);
         },
         () => {}
       )
