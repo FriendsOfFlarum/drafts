@@ -20,7 +20,7 @@
         }
     ],
     "require": {
-        "flarum/core": "^2.1.0-beta.4"
+        "flarum/core": "^2.1.0"
     },
     "authors": [
         {
@@ -62,7 +62,7 @@
     "require-dev": {
         "flarum/gdpr": "^2.0.0",
         "flarum/phpstan": "^2.0.0",
-        "flarum/testing": "^2.0.0",
+        "flarum/testing": "^2.1.0",
         "flarum/tags": "^2.0.0",
         "flarum/flags": "^2.0.0",
         "fof/default-user-preferences": "^2.0.0",
@@ -91,6 +91,5 @@
             "FoF\\Drafts\\Tests\\": "tests/"
         }
     },
-    "minimum-stability": "beta",
     "prefer-stable": true
 }
