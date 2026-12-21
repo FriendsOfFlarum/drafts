@@ -107,7 +107,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $draft = $this->database()->table('drafts')->where('id', 1)->first();
-        $this->assertEquals('fof-drafts.console.no_title_error', $draft->scheduled_validation_error);
+        $this->assertEquals('Draft skipped: discussion title is missing.', $draft->scheduled_validation_error);
         $this->assertNotNull($draft->scheduled_for, 'Skipped draft should not be deleted');
     }
 
@@ -117,7 +117,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $draft = $this->database()->table('drafts')->where('id', 2)->first();
-        $this->assertEquals('fof-drafts.console.no_title_error', $draft->scheduled_validation_error);
+        $this->assertEquals('Draft skipped: discussion title is missing.', $draft->scheduled_validation_error);
     }
 
     #[Test]
@@ -126,7 +126,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $draft = $this->database()->table('drafts')->where('id', 3)->first();
-        $this->assertEquals('fof-drafts.console.no_title_error', $draft->scheduled_validation_error);
+        $this->assertEquals('Draft skipped: discussion title is missing.', $draft->scheduled_validation_error);
     }
 
     #[Test]
@@ -162,7 +162,7 @@ class PublishDraftsTest extends ConsoleTestCase
 
         $poisoned = $this->database()->table('drafts')->where('id', 10)->first();
         $this->assertNotNull($poisoned, 'Rejected draft must be kept, not deleted');
-        $this->assertEquals('fof-drafts.console.publish_failed_error', $poisoned->scheduled_validation_error);
+        $this->assertEquals('Draft skipped: it could not be published.', $poisoned->scheduled_validation_error);
         $this->assertStringContainsString('bogusRel', $output, 'The console line keeps the API detail');
 
         $this->assertNull(
@@ -234,7 +234,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertEquals(
-            'fof-drafts.console.permission_denied_error',
+            "Draft skipped: you don't have permission to publish it.",
             $this->database()->table('drafts')->where('id', 22)->value('scheduled_validation_error')
         );
     }
@@ -536,7 +536,7 @@ class PublishDraftsTest extends ConsoleTestCase
         $this->runCommand(['command' => 'drafts:publish']);
 
         $this->assertEquals(
-            'fof-drafts.console.not_found_error',
+            'Draft skipped: something it refers to, such as a tag, no longer exists.',
             $this->database()->table('drafts')->where('id', 16)->value('scheduled_validation_error')
         );
         $this->assertNotNull($this->database()->table('discussions')->where('title', 'Another Member')->first());
