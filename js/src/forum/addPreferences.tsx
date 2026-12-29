@@ -8,6 +8,8 @@ import Stream from 'flarum/common/utils/Stream';
 
 export default function () {
   extend('flarum/forum/components/SettingsPage', 'oninit', function (this: any) {
+    if (!this.user) return;
+
     this.draftAutosaveInterval = Stream(this.user.preferences().draftAutosaveInterval);
 
     // Add draftsItems method to SettingsPage instance
